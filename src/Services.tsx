@@ -1,14 +1,54 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { journalLimits, type JournalEntry, type JournalLimit } from './api'
 import { SnapshotTime, useSessionSnapshot, type SnapshotProps } from './SessionSnapshot'
 import { Button, Icon } from './Icon'
 import { journalError, journalLines, serviceFilters, serviceList, serviceState, supportsJournal, type ServiceFilter } from './serviceList'
 import { nextServiceSort, serviceColumns, sortServices, type ServiceColumn, type ServiceSort } from './serviceSort'
 import { serviceCsv, serviceFileName, serviceSummary } from './serviceExport'
+import {
+  filterServiceCombination, runningPercent, serviceCombinationSummary, serviceIssues, serviceSelectionKey, type ServiceSelection,
+} from './serviceSummary'
 import { journalCsv, journalFileName, journalSummary, journalText, type JournalFormat } from './journalExport'
 import { filterJournalLines, journalLevelCounts, journalLevelLabels, journalLevels, type JournalLevel } from './journalFilter'
 
 const columns = Object.keys(serviceColumns) as ServiceColumn[]
+const issueKeys = Object.keys(serviceIssues) as (keyof typeof serviceIssues)[]
+
+const CombinationFilter = memo(function CombinationFilter({summary,value,onChange}:{
+  summary:ReturnType<typeof serviceCombinationSummary>
+  value:ServiceSelection
+  onChange:(value:ServiceSelection)=>void
+}) {
+  const {combinations,issues} = summary
+  const selected = serviceSelectionKey(value)
+  // A refresh can remove the selected pair. Keep a zero-count option so
+  // the dropdown never shows "all" while the list and CSV are empty.
+  const missing = typeof value==='object' && !combinations.some(pair=>pair.load===value.load && pair.active===value.active)
+  function choose(key:string) {
+    const options = ['all','abnormal',...issueKeys,...combinations] as const
+    const match = options.find(item=>serviceSelectionKey(item)===key)
+    if (match) onChange(match)
+  }
+  return <div className="service-filter" style={{margin:'3px 6px 0'}}>
+    <select aria-label="筛选服务状态组合或异常"
+      title={(typeof value==='object' ? value.load+' × '+value.active : '加载状态 × 活动状态')+'，计数取完整快照。异常分类可重叠。'}
+      style={{width:'100%',minWidth:0,height:24,padding:'0 3px',textOverflow:'ellipsis'}}
+      value={selected} onChange={e=>choose(e.target.value)}>
+      <option value="all">加载 × 活动 · 全部 {combinations.length} 种组合</option>
+      <optgroup label="异常服务">
+        <option value="abnormal">全部异常 · {issues.abnormal} 项</option>
+        {issueKeys.map(key=><option key={key} value={key}>{serviceIssues[key]} {key} · {issues[key]} 项</option>)}
+      </optgroup>
+      <optgroup label="加载状态 × 活动状态">
+        {combinations.map(pair=>{
+          const key = serviceSelectionKey(pair)
+          return <option key={key} value={key}>{pair.load} × {pair.active} · {pair.count} 项</option>
+        })}
+        {missing && <option value={selected}>{value.load} × {value.active} · 0 项</option>}
+      </optgroup>
+    </select>
+  </div>
+})
 
 function downloadFile(name:string, content:string) {
   const blob = name.endsWith('.csv')
@@ -31,17 +71,27 @@ export function Services(props:SnapshotProps) {
   const {snapshot,busy,error,refresh} = useSessionSnapshot(props,'list_services')
   const [query,search] = useState('')
   const [filter,select] = useState<ServiceFilter>('all')
+  const [selection,setSelection] = useState<ServiceSelection>('all')
   const [sort,order] = useState<ServiceSort>(null)
   const [selected,showJournal] = useState('')
   const [downloadFailed,setDownloadFailed] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLUListElement>(null)
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     setDownloadFailed(false)
-  },[filter,query,sort,snapshot])
+  },[filter,query,selection,sort,snapshot])
+  const statusSummary = useMemo(()=>serviceCombinationSummary(snapshot?.rows ?? []),[snapshot])
   const {counts,matches:filtered} = useMemo(()=>serviceList(snapshot?.rows ?? [],query,filter),[snapshot,query,filter])
-  const matches = useMemo(()=>sortServices(filtered,sort,serviceState),[filtered,sort])
+  const matches = useMemo(()=>sortServices(filterServiceCombination(filtered,selection),sort,serviceState),[filtered,selection,sort])
   const summary = serviceSummary(counts)
+  const {issues} = statusSummary
+  function clearFilters() {
+    search('')
+    select('all')
+    setSelection('all')
+    input.current?.focus()
+  }
   function download() {
     if (!matches.length) return
     try {
@@ -53,43 +103,54 @@ export function Services(props:SnapshotProps) {
   // Going back unmounts it, so late replies cannot populate a different unit.
   if (selected) return <Journal key={selected} {...props} unit={selected} back={()=>showJournal('')}/>
   if (!props.visible) return null
-  return <section className="services" aria-label="systemd 服务状态" aria-busy={busy}>
-    <div className="metric-heading" style={{paddingInline:8,gap:4,flexWrap:'wrap',height:'auto',minHeight:45}}>
+  return <section className="services" aria-label="systemd 服务状态" aria-busy={busy} style={{lineHeight:1.2}}>
+    <div className="metric-heading" style={{paddingInline:6,gap:4,flexWrap:'wrap',height:'auto',minHeight:30}}>
       <Icon name="server" size={17}/><h2>systemd</h2><small>只读</small>
       <span className="grow"/>
       <Button label="导出当前筛选结果为 CSV" icon="download" disabled={!matches.length} onClick={download}/>
       <Button label="刷新服务状态" icon="refresh" disabled={busy} onClick={()=>void refresh()}/>
     </div>
-    {error && <div className="warning" role="alert">{error}{snapshot && '。仍显示上次结果。'}</div>}
-    {downloadFailed && <div className="warning" role="alert">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
+    {error && <div className="warning" role="alert" style={{padding:'2px 4px',flexShrink:1,overflow:'auto'}}>
+      {error}{snapshot && '。仍显示上次结果。'}
+    </div>}
     {!snapshot && busy && <div className="hint">正在读取服务列表…</div>}
     {snapshot && <>
       <div role="group" aria-label="全部服务状态汇总">
-        <div className="service-counts" style={{paddingBlock:8}}>
-          <div><b>{summary.all}</b>服务总数</div>
-          <div className="running"><b>{summary.running}</b>运行中</div>
-          <div className="failed"><b>{summary.failed}</b>失败</div>
+        <div className="service-counts" style={{padding:'2px',fontSize:11,whiteSpace:'nowrap'}}>
+          <div><b style={{lineHeight:1.1}}>{summary.all}</b>服务总数</div>
+          <div className="running" title="运行中占比按完整快照计算">
+            <b style={{lineHeight:1.1}}>{summary.running}</b>运行中 {runningPercent(counts)}%
+          </div>
+          <div className="failed" title="失败占比按完整快照计算">
+            <b style={{lineHeight:1.1}}>{summary.failed}</b>失败 {summary.failedPercent}%
+          </div>
         </div>
-        <div className="container-summary" style={{marginTop:0}}>
+        <div className="container-summary" style={{margin:'0 6px 3px'}}>
           <span>已停止 {summary.stopped}</span>
           <span>其他 {summary.other}</span>
-          <span>失败占比 {summary.failedPercent}%</span>
+          <span style={{color:issues.abnormal?'var(--amber)':undefined}}
+            title={issueKeys.map(key=>serviceIssues[key]+' '+issues[key]).join('，')}>异常 {issues.abnormal}</span>
         </div>
       </div>
-      <div className="container-summary" style={{marginBlock:0,alignItems:'center'}}>
-        <label className="search" style={{margin:0,minWidth:0,flex:1,paddingInline:6}}>
-          <Icon name="search"/>
-          <input type="search" aria-label="搜索服务名称或描述" placeholder="名称或描述"
+      <div className="service-filter snapshot-tools" style={{margin:'0 6px',gap:4}}>
+        <label className="search" style={{height:26,paddingInline:4,gap:4}}>
+          <Icon name="search" size={14}/>
+          <input ref={input} type="search" aria-label="搜索服务名称或描述" placeholder="名称或描述" style={{height:'100%'}}
             maxLength={256} value={query} onChange={e=>search(e.target.value)}/>
         </label>
-        <span role="status">显示 {matches.length} 项</span>
-      </div>
-      <div className="service-filter" style={{flexWrap:'wrap',gap:4,margin:'5px 8px'}}>
-        <select aria-label="筛选服务状态" value={filter} style={{paddingInline:2}}
+        <select aria-label="筛选服务状态" value={filter} style={{padding:'0 2px',alignSelf:'stretch'}}
           onChange={e=>select(e.target.value as ServiceFilter)}>
           {Object.entries(serviceFilters).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select>
-        <div className="range" role="group" aria-label="服务排序" style={{margin:0,flex:'1 1 auto',flexWrap:'wrap'}}>
+      </div>
+      <CombinationFilter summary={statusSummary} value={selection} onChange={setSelection}/>
+      <div className="container-summary container-order" style={{margin:'2px 6px',fontSize:11}}>
+        <div>
+          <span role="status">显示 {matches.length} 项</span>
+          {downloadFailed && <div role="alert" style={{color:'var(--error)'}}
+            title="无法发起 CSV 下载，请检查浏览器下载设置。">CSV 下载失败</div>}
+        </div>
+        <div className="range" role="group" aria-label="服务排序" style={{padding:1,lineHeight:1.35}}>
           <button type="button" aria-pressed={sort===null} disabled={!matches.length} style={{flex:'1 0 auto'}}
             title="恢复服务快照原序" onClick={()=>order(null)}>默认</button>
           {columns.map(column=>{
@@ -104,8 +165,12 @@ export function Services(props:SnapshotProps) {
           })}
         </div>
       </div>
-      <ul className="service-list" aria-label="服务列表" ref={list}>
-        {!matches.length && <li className="hint">{summary.all?'没有匹配的服务':'暂无服务'}，无法导出 CSV。</li>}
+      <ul className="service-list" aria-label="服务列表" ref={list} style={{lineHeight:1.55}}>
+        {!matches.length && <li className="hint">
+          {summary.all?'没有匹配的服务':'暂无服务'}，无法导出 CSV。
+          {(query || filter!=='all' || selection!=='all') && <button type="button" className="reset-filters"
+            title="清除关键词、服务状态和组合筛选" onClick={clearFilters}>清除筛选</button>}
+        </li>}
         {matches.map(unit=>{
           const state = serviceState(unit)
           return <li key={unit.name} className="service-row">

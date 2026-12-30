@@ -4,8 +4,11 @@ import { allAudits, auditCategory, auditCsv, auditFileName, auditJson, auditResu
   filterAudit, type AuditFilters, type AuditFormat } from './auditFilter'
 import { auditColumns, nextAuditSort, sortAudit, validAuditTime, type AuditColumn, type AuditSort } from './auditSort'
 import { auditSummary, auditSummaryCsv, auditSummaryFileName } from './auditSummary'
+import { auditTrend } from './auditTrend'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
+
+type LoadedAudit = AuditSnapshot & {loadedAt:number}
 
 const pageSize = 80
 const sortColumns = Object.keys(auditColumns) as AuditColumn[]
@@ -58,7 +61,38 @@ function downloadAudit(content:string, format:AuditFormat, fileName:string) {
   }
 }
 
-function Summary({snapshot,busy,warn}:{snapshot?:AuditSnapshot; busy:boolean; warn:(message:string)=>void}) {
+function Trend({snapshot}:{snapshot:LoadedAudit}) {
+  const {days,peak,streak,invalidTime,outside} = useMemo(()=>auditTrend(snapshot.events,snapshot.loadedAt),[snapshot])
+  return <details className="history-details" style={{overflowWrap:'anywhere'}}>
+    <summary style={{flexWrap:'wrap',gap:'2px 10px',padding:'4px 0'}}>
+      <Icon name="down" size={14}/>近 {days.length} 日趋势
+      {peak ? <span>峰值 {peak.date} · {peak.total} 条</span> : <span>时段内无记录</span>}
+      {streak && <span style={{color:'var(--error)'}}>最长连续 {streak.days} 天有失败</span>}
+      {invalidTime>0 && <span>无效时间 {invalidTime} 条</span>}
+      {outside>0 && <span>时段外 {outside} 条</span>}
+    </summary>
+    <div>截至读取时，按本地日期统计。条长表示当天总量，失败率按当天总数（含取消）计算。</div>
+    {streak && <div>{streak.start} 至 {streak.end} 每天都有失败记录。</div>}
+    {days.map(day=><div key={day.date} className="disk-summary"
+      style={{margin:'3px 0',gap:'2px 12px',fontVariantNumeric:'tabular-nums'}}>
+      <div style={{flex:'1 1 180px',alignItems:'center',gap:8}}>
+        <time dateTime={day.date}>{day.date}</time>
+        <div className="disk-track grow" aria-hidden="true" style={{margin:0}}>
+          <div style={{width:day.total*100/(peak?.total ?? 1)+'%',background:'var(--teal)'}}/>
+        </div>
+        <span style={{minWidth:'8ch',textAlign:'right'}}>{day.total} 条</span>
+      </div>
+      <div style={{flex:'1 1 300px',flexWrap:'wrap',justifyContent:'space-between'}}>
+        <span>成功 {day.success}</span>
+        <span style={{color:day.failed ? 'var(--error)' : undefined}}>失败 {day.failed}</span>
+        <span>取消 {day.cancelled}</span>
+        <span>失败率 {day.failureRate}%</span>
+      </div>
+    </div>)}
+  </details>
+}
+
+function Summary({snapshot,busy,warn}:{snapshot?:LoadedAudit; busy:boolean; warn:(message:string)=>void}) {
   const stats = useMemo(()=>auditSummary(snapshot?.events ?? [],auditCategories),[snapshot])
   const unavailable = busy ? '正在读取日志，暂时无法导出汇总。'
     : !snapshot ? '未能读取日志，无法导出汇总。'
@@ -85,18 +119,19 @@ function Summary({snapshot,busy,warn}:{snapshot?:AuditSnapshot; busy:boolean; wa
         <Icon name="download" size={14}/>导出汇总 CSV
       </button>
     </div>
-    {!unavailable && <>
+    {!unavailable && snapshot && <>
       <div className="container-summary" style={{margin:'3px 0',justifyContent:'flex-start',columnGap:12}}>
         <b>类别</b>
         {stats.categories.filter(item=>item.count).map(({name,count})=><span key={name}>{name} {count}</span>)}
       </div>
-      <small style={{color:'var(--detail)'}}>按全部已加载记录统计，不受筛选、排序或分页影响。汇总仅含计数和占比，不含操作说明、命令或文件名等明细。</small>
+      <Trend snapshot={snapshot}/>
+      <small style={{color:'var(--detail)'}}>按全部已加载记录统计，不受筛选、排序或分页影响。汇总 CSV 仅含计数和占比，不含逐条明细。</small>
     </>}
   </section>
 }
 
 export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
-  const [snapshot,setSnapshot] = useState<AuditSnapshot>()
+  const [snapshot,setSnapshot] = useState<LoadedAudit>()
   const [busy,setBusy] = useState(true)
   const [confirm,ask] = useState(false)
   const [error,warn] = useState('')
@@ -120,8 +155,9 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     setBusy(true); warn('')
     try {
       const data = await api.invoke('read_audit',undefined)
-      setSnapshot(data)
-      setNow(Date.now())
+      const loadedAt = Date.now()
+      setSnapshot({...data,loadedAt})
+      setNow(loadedAt)
       go(0)
     } catch (e) { setSnapshot(undefined); warn(String(e)) }
     finally { setBusy(false) }
