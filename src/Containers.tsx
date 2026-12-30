@@ -4,8 +4,10 @@ import { Button, Icon } from './Icon'
 import { SnapshotTime, useSessionSnapshot, type SnapshotProps } from './SessionSnapshot'
 import { containerFilters, containerList, type ContainerFilter } from './containerList'
 import { containerCsv, containerFileName, containerSummary } from './containerExport'
+import { containerColumns, nextSort, sortContainers, type ContainerColumn, type ContainerSort } from './containerSort'
 
 const filters = Object.keys(containerFilters) as ContainerFilter[]
+const columns = Object.keys(containerColumns) as ContainerColumn[]
 
 function downloadContainers(matches:readonly ContainerRow[]) {
   const blob = new Blob(['\uFEFF',containerCsv(matches)],{type:'text/csv;charset=utf-8'})
@@ -26,15 +28,18 @@ export function Containers(props:SnapshotProps) {
   const {snapshot,busy,error,refresh} = useSessionSnapshot(props,'list_containers')
   const [query,search] = useState('')
   const [filter,select] = useState<ContainerFilter>('all')
+  const [sort,order] = useState<ContainerSort>(null)
   const [downloadFailed,setDownloadFailed] = useState(false)
   const list = useRef<HTMLUListElement>(null)
-  const {counts,matches} = useMemo(()=>containerList(snapshot?.rows ?? [],query,filter),[snapshot,query,filter])
+  const {counts,matches:filtered} = useMemo(()=>containerList(snapshot?.rows ?? [],query,filter),[snapshot,query,filter])
+  const matches = useMemo(()=>sortContainers(filtered,sort),[filtered,sort])
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     setDownloadFailed(false)
-  },[filter,query,snapshot])
+  },[filter,query,sort,snapshot])
   if (!props.visible) return null
   const summary = containerSummary(counts)
+  const sortLabel = sort ? containerColumns[sort.column]+(sort.descending?'降序':'升序') : '运行优先 · 名称升序'
   function download() {
     if (!matches.length) return
     try {
@@ -73,7 +78,19 @@ export function Containers(props:SnapshotProps) {
       </div>
       <div className="container-summary">
         <span role="status">显示 {matches.length} / 共 {counts.all} 个</span>
-        <span>运行优先 · 名称升序</span>
+        <span>{sortLabel}</span>
+        <div className="range" role="group" aria-label="容器排序" style={{flexBasis:'100%',margin:0}}>
+          <button type="button" aria-pressed={sort===null} disabled={!matches.length}
+            title="恢复默认排序，运行中优先，组内按名称升序" onClick={()=>order(null)}>默认</button>
+          {columns.map(column=>{
+            const active = sort?.column===column
+            const next = nextSort(sort,column)
+            return <button type="button" key={column} data-sort={column} aria-pressed={active}
+              aria-label={active?sortLabel:containerColumns[column]} disabled={!matches.length}
+              title={'按'+containerColumns[column]+(next.descending?'降序':'升序')+'排列'}
+              onClick={()=>order(next)}>{containerColumns[column]}{active && (sort.descending?' ↓':' ↑')}</button>
+          })}
+        </div>
       </div>
       <ul className="container-list" aria-label="容器列表" ref={list}>
         {!matches.length && <li className="hint">{counts.all?'没有匹配的容器':'暂无容器'}，无法导出 CSV</li>}

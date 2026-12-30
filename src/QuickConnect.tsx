@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { address, type Profile } from './api'
 import { Button, Icon } from './Icon'
-import { groupLabel, quickMatches, relativeTime } from './connectionList'
+import { groupLabel, relativeTime } from './connectionList'
+import { quickConnectMatches, quickConnectSummary } from './quickConnectSummary'
 
 type Props = {
   servers:Profile[]
@@ -14,10 +15,12 @@ export function QuickConnect({servers,openIds,close,connect}:Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [query,search] = useState('')
-  const [selected,select] = useState(servers[0]?.id)
+  const [group,setGroup] = useState('')
+  const [selected,select] = useState<string | undefined>(servers[0]?.id)
   const [now,tick] = useState(Date.now)
-  const rows = useMemo(()=>quickMatches(servers,query),[servers,query])
-  const current = Math.max(0,rows.findIndex(p=>p.id===selected))
+  const summary = useMemo(()=>quickConnectSummary(servers,openIds),[servers,openIds])
+  const rows = useMemo(()=>quickConnectMatches(servers,query,group),[servers,query,group])
+  const current = selected===undefined ? 0 : Math.max(0,rows.findIndex(p=>p.id===selected))
   const active = rows[current]
 
   useLayoutEffect(()=>{
@@ -36,6 +39,12 @@ export function QuickConnect({servers,openIds,close,connect}:Props) {
     dialog.current?.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'})
   },[current,rows])
 
+  function changeGroup(value:string) {
+    setGroup(value)
+    select(undefined)
+    input.current?.focus()
+  }
+
   function choose(p:Profile) {
     dialog.current?.close()
     close()
@@ -45,26 +54,41 @@ export function QuickConnect({servers,openIds,close,connect}:Props) {
   return <dialog ref={dialog} className="quick-connect" aria-label="快速连接"
     onCancel={e=>{e.preventDefault();close()}}>
     <header>
-      <h2>快速连接</h2><span className="count" aria-live="polite">{rows.length} 条</span>
+      <h2>快速连接</h2><span className="count" aria-live="polite">匹配 {rows.length} 条</span>
       <span className="grow"/><Button label="关闭快速连接" icon="close" onClick={close}/>
     </header>
-    <div className="quick-query">
-      <Icon name="search" size={18}/>
-      <input ref={input} role="combobox" aria-label="搜索全部连接" autoComplete="off" spellCheck={false}
-        aria-controls="quick-list" aria-expanded="true" aria-autocomplete="list"
-        aria-activedescendant={active ? 'quick-row-'+current : undefined}
-        placeholder="搜索名称、地址、用户名、分组或标签" value={query}
-        onChange={e=>{search(e.target.value);select('')}}
-        onKeyDown={e=>{
-          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return
-          if (e.key==='Enter') {
-            e.preventDefault()
-            if (active && !e.repeat) choose(active)
-          } else if (e.key==='ArrowUp' || e.key==='ArrowDown') {
-            e.preventDefault()
-            if (active) select(rows[(current+(e.key==='ArrowUp'?-1:1)+rows.length)%rows.length].id)
-          }
-        }}/>
+    <div className="container-summary" role="group" aria-label="全部连接汇总" style={{margin:'0 3px 10px'}}>
+      <span>连接总数 {summary.total}</span>
+      <span>收藏 {summary.favorites}</span>
+      <span>已打开 {summary.opened}</span>
+      <span>分组 {summary.groups.length}</span>
+      <span title="有最近使用记录的连接，不限时间">最近使用过 {summary.used}</span>
+    </div>
+    <div className="fields" style={{flexWrap:'wrap',gap:8,margin:'0 3px 10px'}}>
+      <div className="quick-query" style={{flex:'3 1 280px',minWidth:0,margin:0}}>
+        <Icon name="search" size={18}/>
+        <input ref={input} role="combobox" aria-label={group?'搜索所选分组的连接':'搜索全部连接'} autoComplete="off" spellCheck={false}
+          aria-controls="quick-list" aria-expanded="true" aria-autocomplete="list"
+          aria-activedescendant={active ? 'quick-row-'+current : undefined}
+          placeholder="搜索名称、地址、用户名、分组或标签" value={query}
+          onChange={e=>{search(e.target.value);select(undefined)}}
+          onKeyDown={e=>{
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode===229) return
+            if (e.key==='Enter') {
+              e.preventDefault()
+              if (active && !e.repeat) choose(active)
+            } else if (e.key==='ArrowUp' || e.key==='ArrowDown') {
+              e.preventDefault()
+              if (active) select(rows[(current+(e.key==='ArrowUp'?-1:1)+rows.length)%rows.length].id)
+            }
+          }}/>
+      </div>
+      <select aria-label="筛选快速连接分组" value={group} onChange={e=>changeGroup(e.target.value)}
+        title={group ? summary.groups.find(g=>g.value===group)?.label : '全部分组'}
+        style={{flex:'1 1 132px',minWidth:0,margin:0}}>
+        <option value="">全部分组</option>
+        {summary.groups.map(g=><option key={g.value} value={g.value}>{g.label}</option>)}
+      </select>
     </div>
     <div className="quick-list" id="quick-list" role="listbox" aria-label="已保存连接">
       {rows.map((p,i)=>{
@@ -85,7 +109,10 @@ export function QuickConnect({servers,openIds,close,connect}:Props) {
         </button>
       })}
     </div>
-    {!active && <p role="status">{servers.length?'没有匹配的连接':'尚未添加连接，请先新建连接'}</p>}
-    <footer><kbd>↑</kbd><kbd>↓</kbd>选择<kbd>Enter</kbd>{active && openIds.has(active.id)?'切换标签':'连接'}<kbd>Esc</kbd>关闭</footer>
+    {!active && <p>
+      <span role="status">{servers.length?'没有匹配的连接':'尚未添加连接，请先新建连接'}</span>
+      {group && <><br/><button type="button" className="reset-filters" onClick={()=>changeGroup('')}>清除分组筛选</button></>}
+    </p>}
+    <footer style={{flexWrap:'wrap'}}><kbd>↑</kbd><kbd>↓</kbd>选择<kbd>Enter</kbd>{active && openIds.has(active.id)?'切换标签':'连接'}<kbd>Esc</kbd>关闭</footer>
   </dialog>
 }

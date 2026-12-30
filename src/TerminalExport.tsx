@@ -1,12 +1,14 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Backend } from './api'
 import type { terminalText } from './terminalText'
+import { terminalExportStats } from './terminalExportStats'
 import { Button, Icon } from './Icon'
 
 export type TerminalSnapshot = ReturnType<typeof terminalText> & {profileId:string; fileName:string}
 
 export function TerminalExport({api,snapshot,close}:{api:Backend; snapshot:TerminalSnapshot; close:()=>void}) {
   const {text,lines,bytes,truncated,fileName,profileId} = snapshot
+  const stats = useMemo(()=>terminalExportStats(text),[text])
   const [busy,wait] = useState(false)
   const [message,report] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
@@ -43,12 +45,24 @@ export function TerminalExport({api,snapshot,close}:{api:Backend; snapshot:Termi
     <p className="export-notice">文本可能包含敏感信息，请核对后再复制或保存。</p>
     <strong>{fileName}</strong>
     <p>{lines} 行 · {bytes.toLocaleString('zh-CN')} 字节 · UTF-8
+      {!text && <b>当前快照没有可导出的文本。</b>}
       {truncated && <b>已截断，仅保留最近的文本。</b>}</p>
+    <div className="container-summary" role="group" aria-label="导出快照统计"
+      style={{marginInline:0,gap:'4px 12px',justifyContent:'flex-start',overflowWrap:'anywhere'}}>
+      <span>共 {stats.characters.toLocaleString('zh-CN')} 个字符</span>
+      <span>空行 {stats.emptyLines}</span>
+      <span>非空行 {stats.nonEmptyLines}</span>
+      <span>含制表符 {stats.tabLines} 行</span>
+      <span>最长行 {stats.longestLineLength.toLocaleString('zh-CN')} 个字符
+        {stats.longestLineNumber>0 && `（第 ${stats.longestLineNumber} 行）`}</span>
+      <span>非空行平均 {stats.averageNonEmptyLineLength.toLocaleString('zh-CN',{maximumFractionDigits:2})} 个字符</span>
+    </div>
+    <p>按 LF 分行，末尾换行不另计空行。按 Unicode 码点计数，双宽字符计 1 个。总字符数含 LF，行长不含 LF。</p>
     <pre aria-label="终端文本预览">{text.length>2000?'…'+text.slice(-2000).replace(/^[\uDC00-\uDFFF]/,''):text}</pre>
     <div role="status">{message || (api.preview?'演示模式 · 仅模拟复制与保存':'保存时请选择新文件名。')}</div>
     <footer>
-      <button disabled={busy} onClick={()=>void copy()}><Icon name="copy"/>复制文本</button>
-      <button disabled={busy} className="primary" onClick={()=>void save()}><Icon name="download"/>保存为 .txt</button>
+      <button disabled={busy || !text} onClick={()=>void copy()}><Icon name="copy"/>复制文本</button>
+      <button disabled={busy || !text} className="primary" onClick={()=>void save()}><Icon name="download"/>保存为 .txt</button>
     </footer>
   </dialog>
 }

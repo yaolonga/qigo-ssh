@@ -3,7 +3,10 @@ import { bytes, metricNames, metrics, percentages, uptime, type Backend, type Ho
   type Profile, type Reading, type Series, type Thresholds, type Trend } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
+import { historyStatsFileName, serializeHistoryStats, summarizeHistory,
+  type HistoryStats } from './historyStats'
 import { formatStatistic, metricReport, metricsCsv } from './metricsExport'
+import { serializeThresholds, thresholdFileName, thresholdSummary, validThresholdPercent } from './thresholdSummary'
 
 const ranges = [[1,'1 小时'], [24,'24 小时'], [168,'全部']] as const
 const clock = new Intl.DateTimeFormat('zh-CN',{ hour:'2-digit',minute:'2-digit',hourCycle:'h23' })
@@ -135,7 +138,7 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
           if (hours!==n) {range(n); problem('')}
         }}>{label}</button>)}
     </div>
-    <HistoryExport history={history}/>
+    <HistoryExport history={history} loading={!history && !issue}/>
     {error && <div className="warning">{error}</div>}
     {s?.alertError && <div className="warning">{s.alertError}</div>}
     {historyIssue && <div className="warning history-issue">{historyIssue}</div>}
@@ -180,36 +183,63 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
   </>
 }
 
-function HistoryExport({history}:{history?:History}) {
+function downloadBlob(blob:Blob,filename:string) {
+  const link = document.createElement('a')
+  const url = URL.createObjectURL(blob)
+  try {
+    link.download = filename
+    link.href = url
+    document.body.append(link)
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
+}
+
+function HistoryExport({history,loading}:{history?:History;loading:boolean}) {
   const [expanded,toggle] = useState(false)
   const [failed,fail] = useState<Hours>()
+  const [summaryFailed,failSummary] = useState<Hours>()
   const report = history?.report
   const available = !!report?.rows.length
+  const summary = history && summarizeHistory({
+    rows:history.report.rows,
+    sampleCount:history.trend.count,
+    reduced:history.report.reduced,
+  })
+  const summaryAvailable = !!summary?.hasData
+  const unavailableText = loading ? '正在读取历史，汇总与导出暂不可用' :
+    '所选时段没有有效使用率趋势点，无法导出汇总 JSON'
   function download() {
     if (!history || !report || report.end===undefined) return
     fail(undefined)
     try {
       const blob = new Blob([metricsCsv(report.rows)],{type:'text/csv;charset=utf-8'})
-      const link = document.createElement('a')
-      const url = URL.createObjectURL(blob)
-      try {
-        link.download = 'metrics-'+history.hours+'h-'+new Date(report.end).toISOString().replace(/[:.]/g,'-')+'.csv'
-        link.href = url
-        document.body.append(link)
-        link.click()
-      } finally {
-        link.remove()
-        window.setTimeout(()=>URL.revokeObjectURL(url),1000)
-      }
+      downloadBlob(blob,'metrics-'+history.hours+'h-'+new Date(report.end).toISOString().replace(/[:.]/g,'-')+'.csv')
     } catch { fail(history.hours) }
   }
+  function downloadSummary() {
+    if (!history || !summary || !summaryAvailable) return
+    failSummary(undefined)
+    try {
+      const now = new Date()
+      const blob = new Blob([serializeHistoryStats(summary,history.hours,now)],{type:'application/json;charset=utf-8'})
+      downloadBlob(blob,historyStatsFileName(history.hours,now))
+    } catch { failSummary(history.hours) }
+  }
   return <>
+    {summary && <HistorySummary summary={summary}/>}
+    {!history && <div className="hint history-summary-status">{unavailableText}</div>}
     <div className="process-tools">
       <button type="button" disabled={!available} aria-expanded={expanded && available}
         aria-pressed={expanded && available} onClick={()=>toggle(!expanded)}>区间统计</button>
       <button type="button" disabled={!available} onClick={download}><Icon name="download" size={13}/>导出 CSV</button>
+      <button type="button" disabled={!summaryAvailable} title={!summaryAvailable?unavailableText:undefined}
+        onClick={downloadSummary}><Icon name="download" size={13}/>导出汇总 JSON</button>
     </div>
     {failed===history?.hours && available && <div role="alert" className="warning">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
+    {summaryFailed===history?.hours && summaryAvailable && <div role="alert" className="warning">无法发起汇总 JSON 下载，请检查浏览器下载设置。</div>}
     {history && report && report.start!==undefined && report.end!==undefined && <>
       <div className="disk-summary">
         <span>{history.hours===168?'最多 7 天 · ':''}{history.trend.count.toLocaleString('zh-CN')} 条采样</span>
@@ -231,6 +261,30 @@ function HistoryExport({history}:{history?:History}) {
       </section>}
     </>}
   </>
+}
+
+function HistorySummary({summary}:{summary:HistoryStats}) {
+  const source = summary.reduced
+    ? `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个缩减后趋势点，原始采样数 ${summary.sampleCount.toLocaleString('zh-CN')} 条。`
+    : `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个趋势点（全量采样）。`
+  return <section className="metric history-summary" aria-label="指标历史汇总">
+    <div className="used"><span>指标历史汇总</span><span>{source}</span></div>
+    {summary.hasData ? <>
+      {(['cpu','memory','disk'] as const).map(metric=>{
+        const stat = summary.metrics[metric]
+        return <div key={metric} className={'metric '+metric}>
+          <h3><Icon name={metric}/>{metric==='cpu'?'CPU 使用率':metric==='memory'?'内存使用率':'磁盘使用率'}</h3>
+          <div className="trend-stats">
+            <span>最小<b>{stat ? formatStatistic(stat.min)+'%' : '—'}</b></span>
+            <span>平均<b>{stat ? formatStatistic(stat.avg)+'%' : '—'}</b></span>
+            <span>最大<b>{stat ? formatStatistic(stat.max)+'%' : '—'}</b></span>
+            <span>峰值时间<b className="history-name" title={stat ? fullTime(stat.peakAt) : undefined}>{stat ? fullTime(stat.peakAt) : '—'}</b></span>
+          </div>
+        </div>
+      })}
+      <div className="disk-summary"><span>汇总 JSON 不含连接名、主机地址或逐点数据。</span></div>
+    </> : <div className="hint">所选时段暂无有效使用率趋势点，无法导出汇总 JSON</div>}
+  </section>
 }
 
 function Chart({trend,series,metric,hours}:{trend:Trend;series:Series;metric:Metric;hours:Hours}) {
@@ -277,20 +331,46 @@ function Chart({trend,series,metric,hours}:{trend:Trend;series:Series;metric:Met
   </>
 }
 
+const metricList = (keys:Metric[]) => keys.map(key=>metricNames[key]).join('、')
+
+function LimitSummary({summary}:{summary:ReturnType<typeof thresholdSummary>}) {
+  const {total,enabled,disabled,min,max} = summary
+  return <div role="status">
+    <div className="disk-summary">
+      <span>共 {total} 项指标</span><span>已启用 {enabled} 项</span><span>已禁用 {disabled} 项</span>
+    </div>
+    {!enabled && <div className="disk-summary">暂无启用的指标</div>}
+    {min && max && <div className="disk-summary">
+      {min.percent===max.percent ? <span>已启用指标的最低和最高均为 {min.percent}%（{metricList(min.metrics)}）</span> : <>
+        <span>已启用项最低 {min.percent}%（{metricList(min.metrics)}）</span>
+        <span>已启用项最高 {max.percent}%（{metricList(max.metrics)}）</span>
+      </>}
+    </div>}
+  </div>
+}
+
 function LimitDialog({api,close}:{api:Backend;close:()=>void}) {
   const [settings,set] = useState<Thresholds>()
   const [error,warn] = useState('')
   const [busy,wait] = useState(false)
   const [reset,ask] = useState(false)
+  const [downloadFailed,failDownload] = useState(false)
+  const summary = settings && thresholdSummary(settings)
+  const blocked = !summary || summary.invalid.length>0 || busy
   useEffect(()=>{
     api.invoke('metric_thresholds',undefined).then(set).catch(e=>warn(String(e)))
   },[api])
+  function download() {
+    if (!settings || blocked) return
+    try {
+      const now = new Date()
+      const blob = new Blob([serializeThresholds(settings,now)],{type:'application/json;charset=utf-8'})
+      downloadBlob(blob,thresholdFileName(now))
+      failDownload(false)
+    } catch { failDownload(true) }
+  }
   async function save() {
-    if (!settings || busy) return
-    if (metrics.some(key=>{
-      const n = settings[key].percent
-      return !Number.isInteger(n) || n<1 || n>100
-    })) { warn('告警阈值必须为 1 到 100 的整数'); return }
+    if (!settings || blocked) return
     wait(true)
     try {await api.invoke('save_metric_thresholds',{thresholds:settings}); close()}
     catch (e) {warn(String(e));wait(false)}
@@ -304,7 +384,7 @@ function LimitDialog({api,close}:{api:Backend;close:()=>void}) {
     finally {wait(false)}
   }
   return <Modal title="告警阈值" className="limits" close={()=>{if (!busy) close()}}>
-    <p>对所有连接生效。使用率高于阈值时在客户端内告警，回落到阈值或以下时提示已恢复。下次采样生效。</p>
+    <p>使用率高于阈值时在客户端内告警，回落到阈值或以下时提示已恢复。保存后从下次采样起对所有连接生效。</p>
     {settings && <form id="limit-form" noValidate onSubmit={e=>{e.preventDefault();void save()}}>
       {metrics.map(key=>{
         const limit=settings[key]
@@ -312,15 +392,25 @@ function LimitDialog({api,close}:{api:Backend;close:()=>void}) {
         return <div key={key} className="limit-row">
           <label className="check"><input type="checkbox" checked={limit.enabled} aria-label={metricNames[key]+' 告警'}
             onChange={e=>patch({enabled:e.target.checked,percent:!e.target.checked &&
-              (!Number.isInteger(limit.percent) || limit.percent<1 || limit.percent>100)?90:limit.percent})}/>
+              !validThresholdPercent(limit.percent)?90:limit.percent})}/>
             <Icon name={key}/>{metricNames[key]}</label>
           <input type="number" aria-label={metricNames[key]+' 阈值'} required min="1" max="100" step="1"
+            aria-invalid={summary?.invalid.includes(key)}
             value={limit.percent || ''} disabled={!limit.enabled} onChange={e=>patch({percent:Number(e.target.value)})}/><span>%</span>
         </div>
       })}
     </form>}
     {error && <div className="warning" role="alert">{error}</div>}
     {!settings && !error && <div className="hint">正在读取设置…</div>}
+    <div className="process-tools">
+      <span>汇总和导出均使用当前草稿</span>
+      <button type="button" disabled={blocked} onClick={download}><Icon name="download" size={13}/>导出 JSON</button>
+    </div>
+    {summary && <LimitSummary summary={summary}/>}
+    {summary && summary.invalid.length>0 && <div className="warning" role="alert">
+      {metricList(summary.invalid)}的告警阈值必须为 1 到 100 的整数，修正后才能保存或导出。
+    </div>}
+    {downloadFailed && <div className="warning" role="alert">无法发起 JSON 下载，请检查浏览器下载设置。</div>}
     {reset && <p>重置会覆盖原设置，三个指标将全部开启并设为 90%。</p>}
     <footer>
       <button disabled={busy} onClick={close}>取消</button>

@@ -2,8 +2,10 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { address, blank, pinned, requireLogins, requirePins, routeFor, type Backend, type ImportSummary, type Profile, type SshConfigPreview, type Ticket } from './api'
 import { SshConfigPanel } from './SshConfigPanel'
 import { QuickConnect } from './QuickConnect'
+import { filterShortcuts, formatShortcut, groupShortcuts, helpKey, isHelpShortcut, quickKey } from './shortcuts'
 import { BroadcastPanel, useBroadcast } from './BroadcastPanel'
 import { groupLabel, serverSections, sortServers } from './connectionList'
+import { connectionCsv, connectionFileName, connectionSummary } from './connectionSummary'
 import { TerminalSearch } from './TerminalSearch'
 import { TerminalExport, type TerminalSnapshot } from './TerminalExport'
 import { terminalFileName, terminalText } from './terminalText'
@@ -38,6 +40,7 @@ type Dialog =
   | { kind:'about'; path:string }
   | { kind:'snippets' }
   | { kind:'quick' }
+  | { kind:'shortcuts' }
   | { kind:'split' }
   | { kind:'terminalExport'; snapshot:TerminalSnapshot }
   | { kind:'broadcast' }
@@ -48,8 +51,112 @@ type Dialog =
   | { kind:'sshConfig'; preview:SshConfigPreview }
   | { kind:'imported'; summary:ImportSummary; refreshFailed:boolean; sshConfig:boolean }
 
-const quickKey = /Mac/.test(globalThis.navigator?.platform ?? '') ? '⌘ K' : 'Ctrl K'
+const platform = globalThis.navigator?.platform ?? ''
+const helpTitle = '键盘快捷键'
 const demoTicket = (p:Profile, profiles=[p]):Ticket => ({fingerprint:p.fingerprint ?? '',profiles,secrets:{}})
+
+function isInputTarget(target:EventTarget|null) {
+  return target instanceof Element && !!target.closest('input,textarea,select,[contenteditable],[role="textbox"],.terminal-body,.xterm')
+}
+
+function ShortcutHelp({close}:{close:()=>void}) {
+  const [query,search] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const matches = filterShortcuts(query)
+  const groups = groupShortcuts(matches)
+  useLayoutEffect(()=>{
+    const panel = input.current?.closest('dialog')
+    panel?.setAttribute('aria-label',helpTitle)
+    // Close before React removes the dialog so native focus restoration runs.
+    return ()=>panel?.close()
+  },[])
+  useEffect(()=>{ input.current?.focus() },[])
+
+  return <Modal title={helpTitle} className="transfer-panel shortcuts" close={close}>
+    <div className="quick-query" style={{marginTop:12}}>
+      <Icon name="search" size={18}/>
+      <input ref={input} role="searchbox" aria-label="筛选快捷键" autoComplete="off" spellCheck={false}
+        placeholder="搜索按键、功能或使用场景" value={query} onChange={e=>search(e.target.value)}/>
+    </div>
+    <div className="container-summary" style={{margin:'0 3px 8px'}}>
+      <span role="status">匹配 {matches.length} 项</span>
+      <span>按 <kbd>Esc</kbd> 关闭</span>
+    </div>
+    <div key={query} className="snippet-results" role="region" aria-label="快捷键列表" tabIndex={0}
+      style={{height:'min(480px,60vh)',overflowWrap:'anywhere'}}>
+      {!matches.length && <p className="hint">没有匹配的快捷键，请尝试其他关键词。</p>}
+      {groups.map(({title,items})=><section key={title}>
+        <h3>{title}</h3>
+        {items.map(({keys,action,scope})=><div key={action} className="snippet-row"
+          style={{flexWrap:'wrap',alignItems:'center',gap:'4px 12px',padding:'9px 12px'}}>
+          <div style={{flex:'1 1 260px',minWidth:0}}>
+            <strong>{action}</strong>
+            <small>{scope}</small>
+          </div>
+          <div className="fields" style={{flexWrap:'wrap',gap:6}}>
+            {keys.map((key,i)=><Fragment key={key}>
+              {i>0 && <small>或</small>}
+              <kbd style={{fontSize:12,color:'var(--teal)'}}>{formatShortcut(key,platform)}</kbd>
+            </Fragment>)}
+          </div>
+        </div>)}
+      </section>)}
+    </div>
+  </Modal>
+}
+
+// A missing upstream hop must not prevent the rest of the inventory from rendering.
+function checkEntry(profile:Profile,index:Map<string,Profile>) {
+  if (!profile.jumpProfileId) return profile
+  try { return routeFor(profile,index)[0] }
+  catch { return undefined }
+}
+
+function ServerList({servers,ready,notify,children}:{
+  servers:readonly Profile[]; ready:boolean; notify:(message:string)=>void; children:React.ReactNode
+}) {
+  const summary = useMemo(()=>connectionSummary(servers),[servers])
+  function exportCsv() {
+    if (!servers.length) return
+    try {
+      const blob = new Blob(['\uFEFF',connectionCsv(servers)],{type:'text/csv;charset=utf-8'})
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(blob)
+      try {
+        link.download = connectionFileName(new Date())
+        link.href = url
+        document.body.append(link)
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+      }
+    } catch { notify('无法发起连接清单下载，请检查浏览器下载设置。') }
+  }
+
+  return <div className="grow" style={{overflowY:'auto'}}>
+    {ready && <div className="disk-summary" role="group" aria-label="全部已保存连接汇总" style={{overflowWrap:'anywhere'}}>
+      <strong style={{color:'var(--label)'}}>已保存 {summary.total}</strong>
+      {summary.total>0 && <>
+        <span>收藏 {summary.favorites}</span>
+        <span>分组 {summary.groups}</span>
+        <span>带标签 {summary.tagged}</span>
+        <span title="按已配置跳板的连接计，含失效引用">经跳板 {summary.viaJump}</span>
+        <span title="按已保存的授权开关统计">MCP 授权 {summary.mcp}</span>
+        <span>已固定指纹 {summary.fixed}</span>
+        <span style={{color:summary.missingJumps ? 'var(--amber)' : undefined}}>失效跳板引用 {summary.missingJumps}</span>
+      </>}
+      <button type="button" disabled={!summary.total} onClick={exportCsv} aria-describedby="connection-export-note"
+        title="导出全部已保存连接，包含筛选隐藏和已折叠的连接" style={{flexBasis:'100%',whiteSpace:'normal'}}>
+        <Icon name="download" size={13}/>导出连接清单 CSV
+      </button>
+      <p id="connection-export-note">{summary.total
+        ? '导出全部连接，含明文主机和用户名。不含私钥路径、指纹原文、密码或最近使用时间。'
+        : '尚未添加服务器，无法导出连接清单。'}</p>
+    </div>}
+    <div className="serverlist">{children}</div>
+  </div>
+}
 
 function App({ api }: { api:Backend }) {
   const [servers,setServers] = useState<Profile[]>([])
@@ -236,12 +343,24 @@ function App({ api }: { api:Backend }) {
     setMenu('')
     show({kind:'quick'})
   }
+  function openShortcuts() {
+    // The reachability summary is a native dialog outside App's dialog state.
+    if (dialog || checking || backupBusy || document.querySelector('dialog[open]')) return false
+    show({kind:'shortcuts'})
+    return true
+  }
   useEffect(() => {
     const keys = (e:KeyboardEvent) => {
+      if (isHelpShortcut(e)) {
+        if (isInputTarget(e.target) || isInputTarget(document.activeElement) || !openShortcuts()) return
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
       if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey)) return
       const key = e.key.toLowerCase()
       if (key!=='k' && key!=='f') return
-      if (dialog ? !['quick','broadcast','settings','split'].includes(dialog.kind) : key!=='k') return
+      if (dialog ? !['quick','broadcast','settings','split','shortcuts'].includes(dialog.kind) : key!=='k') return
       e.preventDefault()
       e.stopPropagation()
       if (!dialog && !checking && !backupBusy) quickConnect()
@@ -308,8 +427,9 @@ function App({ api }: { api:Backend }) {
   const about = () => api.invoke('data_directory',undefined).then(path=>show({kind:'about',path})).catch(failure)
   const close = () => show(undefined)
 
-  return <div className="app" onClick={()=>setMenu('')}>
-    <header className="top">
+  // A menu item may own the focus that help must restore on dismissal.
+  return <div className="app" onClick={()=>{if (dialog?.kind!=='shortcuts') setMenu('')}}>
+    <header className="top" style={{flexWrap:'wrap',flexShrink:0,rowGap:4,paddingBlock:4}}>
       <div className="brand"><span className="mark"><Icon name="term" size={21}/></span>Harbor <span>SSH</span></div>
       <div className="layout">
         <Button label="服务器面板" icon="panels" active={left && !full} onClick={()=>{
@@ -331,10 +451,20 @@ function App({ api }: { api:Backend }) {
         onClick={()=>show({kind:'fingerprints'})}><Icon name="shield" size={16}/>主机指纹</button>
       <button className="top-action audit" title="审计日志" onClick={()=>show({kind:'audit'})}><Icon name="time" size={16}/>审计日志</button>
       <button className="top-action mcp" title="MCP" onClick={about}><Icon name="bot" size={17}/>MCP <span>{shared.length}</span></button>
-      <button className={'square settings-button'+(preferences.loadError?' unreadable':'')} aria-label="应用设置"
-        title={preferences.loadError?'应用设置读取失败，点击处理':'应用设置'} disabled={preferences.loading}
-        onClick={()=>show({kind:'settings'})}><Icon name="settings" size={18}/></button>
-      <Button label="关于与数据目录" icon="info" onClick={about}/>
+      <div className="fields" style={{gap:4,marginLeft:'auto'}}>
+        <button type="button" className="square" aria-label={helpTitle} aria-haspopup="dialog" aria-keyshortcuts="Control+/ Meta+/"
+          title={helpTitle+'（'+formatShortcut(helpKey,platform)+'）'} disabled={!!checking || backupBusy}
+          onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();openShortcuts()}}>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="3"/>
+            <path strokeLinecap="round" d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>
+          </svg>
+        </button>
+        <button className={'square settings-button'+(preferences.loadError?' unreadable':'')} aria-label="应用设置"
+          title={preferences.loadError?'应用设置读取失败，点击处理':'应用设置'} disabled={preferences.loading}
+          onClick={()=>show({kind:'settings'})}><Icon name="settings" size={18}/></button>
+        <Button label="关于与数据目录" icon="info" onClick={about}/>
+      </div>
     </header>
     <div className="workspace">
       {left && !full && <aside className="sidebar">
@@ -345,7 +475,7 @@ function App({ api }: { api:Backend }) {
           <Button label="新建连接" icon="plus" onClick={create}/></header>
         <div className="search"><Icon name="search" size={15}/><input type="search" ref={query} placeholder="搜索服务器" value={filter} onChange={e=>{search(e.target.value);setCollapsed(new Set())}} aria-label="搜索服务器" />
           {!filter && <button className="quick-trigger" title="快速连接" aria-label="快速连接"
-            disabled={!!checking || backupBusy} onClick={quickConnect}><kbd>{quickKey}</kbd></button>}</div>
+            disabled={!!checking || backupBusy} onClick={quickConnect}><kbd>{formatShortcut(quickKey,platform)}</kbd></button>}</div>
         <div className="server-filters">
           <select aria-label="筛选分组" value={groupFilter} onChange={e=>{setGroupFilter(e.target.value);setCollapsed(new Set())}}>
             <option value="">全部分组</option>
@@ -357,7 +487,7 @@ function App({ api }: { api:Backend }) {
           </select>
         </div>
         {filtering && <button className="reset-filters" onClick={resetFilters}><Icon name="close" size={13}/>清除筛选</button>}
-        <div className="serverlist">
+        <ServerList servers={servers} ready={ready} notify={notify}>
           {groups.map(({name,profiles,continued,total})=><section key={profiles[0].id}>
             <button className="group" aria-expanded={!collapsed.has(name)} onClick={()=>toggleGroup(name)}>
               <Icon name={collapsed.has(name)?'right':'down'} size={13}/>
@@ -366,6 +496,7 @@ function App({ api }: { api:Backend }) {
             {!collapsed.has(name) && <div>
               {profiles.map(p=>{
                 const jump = p.jumpProfileId && index.get(p.jumpProfileId)
+                const entry = checkEntry(p,index)
                 const online = tabs.some(t=>t.profile.id === p.id && t.phase === 'live')
                 const busy = checking === p.id || tabs.some(t=>t.profile.id === p.id && t.phase === 'opening')
                 const inUse = activeServers.has(p.id) || checking === p.id
@@ -386,8 +517,9 @@ function App({ api }: { api:Backend }) {
                       onClick={()=>void favoriteServer(p)}><Icon name="star"/></button>
                     <button className="square more" aria-label={p.name + ' 选项'} onClick={e=>{e.stopPropagation();setMenu(menu === p.id ? '' : p.id)}}><Icon name="more"/></button>
                   </div>
-                  <CheckButton profile={p} entry={jump ? routeFor(p,index)[0] : p} check={health.checks.get(p.id)}
+                  {entry ? <CheckButton profile={p} entry={entry} check={health.checks.get(p.id)}
                     disabled={health.busy} onClick={()=>void health.run([p])}/>
+                    : <span className="health">跳板路径异常，无法确定检测入口</span>}
                   {menu === p.id && <div className="menu">
                     <button disabled={inUse} onClick={()=>show({kind:'edit',profile:p})}><Icon name="edit"/>编辑连接</button>
                     <button disabled={inUse} className="danger" onClick={()=>show({kind:'delete',profile:p})}><Icon name="trash"/>删除连接</button>
@@ -399,8 +531,8 @@ function App({ api }: { api:Backend }) {
               })}
             </div>}
           </section>)}
-          {!groups.length && ready && <p className="hint">{filtering?'没有匹配的服务器':'尚未添加服务器'}</p>}
-        </div>
+          {!groups.length && ready && filtering && !!servers.length && <p className="hint">没有匹配的服务器</p>}
+        </ServerList>
         <button className="add" onClick={create}><Icon name="plus"/>新建连接</button>
         <div className="backups">
           <button disabled={backupBusy} onClick={()=>void backup('import')}><Icon name="upload" size={15}/>导入配置</button>
@@ -497,6 +629,7 @@ function App({ api }: { api:Backend }) {
     </footer>
     {message && <button className="toast" role="status" onClick={()=>announce('')}>{message}<Icon name="close" /></button>}
     {notices}
+    {dialog?.kind === 'shortcuts' && <ShortcutHelp close={close}/>}
     {dialog?.kind === 'terminalExport' && <TerminalExport api={api} snapshot={dialog.snapshot} close={close}/>}
     {dialog?.kind === 'split' && tab && <Modal className="split-picker" title="选择第二个窗格" close={()=>{
       close()

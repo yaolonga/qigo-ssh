@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { auditCategories, bytes, type AuditEvent, type AuditSnapshot, type Backend } from './api'
 import { allAudits, auditCategory, auditCsv, auditFileName, auditJson, auditResult, auditSource, auditTool,
   filterAudit, type AuditFilters, type AuditFormat } from './auditFilter'
+import { auditSummary, auditSummaryCsv, auditSummaryFileName } from './auditSummary'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 
@@ -38,22 +39,58 @@ function Entry({event:e,compact}:{event:AuditEvent; compact:boolean}) {
   return <tr><td>{when}</td><td>{source}</td><td>{target}</td><td>{details}</td><td>{result}</td></tr>
 }
 
-function downloadAudit(events:readonly AuditEvent[], format:AuditFormat) {
-  const csv = format === 'csv'
-  const blob = new Blob([csv ? auditCsv(events) : auditJson(events)],{
-    type:csv ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
+function downloadAudit(content:string, format:AuditFormat, fileName:string) {
+  const blob = new Blob([content],{
+    type:format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
   })
   const link = document.createElement('a')
   const url = URL.createObjectURL(blob)
   try {
     link.href = url
-    link.download = auditFileName(format,new Date())
+    link.download = fileName
     document.body.append(link)
     link.click()
   } finally {
     link.remove()
     window.setTimeout(()=>URL.revokeObjectURL(url),1000)
   }
+}
+
+function Summary({snapshot,busy,warn}:{snapshot?:AuditSnapshot; busy:boolean; warn:(message:string)=>void}) {
+  const stats = useMemo(()=>auditSummary(snapshot?.events ?? [],auditCategories),[snapshot])
+  const unavailable = busy ? '正在读取日志，暂时无法导出汇总。'
+    : !snapshot ? '未能读取日志，无法导出汇总。'
+    : !stats.total ? '已加载 0 条记录，暂无可导出的汇总。' : ''
+  function download() {
+    if (unavailable) return
+    warn('')
+    try { downloadAudit('\uFEFF'+auditSummaryCsv(stats),'csv',auditSummaryFileName(new Date())) }
+    catch { warn('无法启动审计汇总下载，请检查浏览器下载设置。') }
+  }
+  return <section aria-label="审计日志汇总" aria-busy={busy}
+    style={{marginTop:8,padding:'6px 10px',background:'var(--card)',border:'1px solid var(--border)',borderRadius:8}}>
+    <div className="disk-summary" style={{margin:0,fontSize:12}}>
+      {unavailable ? <span>{unavailable}</span> :
+        <div style={{flexWrap:'wrap',gap:'3px 12px',color:'var(--label)'}}>
+          <strong>已加载 {stats.total} 条</strong>
+          <span className="success">成功 {stats.success.count}</span>
+          <span style={{color:stats.failed.count ? 'var(--error)' : undefined}}>失败 {stats.failed.count}</span>
+          {stats.cancelled.count > 0 && <span>取消 {stats.cancelled.count}</span>}
+          <span>成功率 <b>{stats.success.percent}%</b></span>
+          {stats.sources.map(({name,count})=><span key={name}>{name} {count}</span>)}
+        </div>}
+      <button disabled={!!unavailable} onClick={download} title={unavailable || '导出全部已加载记录的汇总'}>
+        <Icon name="download" size={14}/>导出汇总 CSV
+      </button>
+    </div>
+    {!unavailable && <>
+      <div className="container-summary" style={{margin:'3px 0',justifyContent:'flex-start',columnGap:12}}>
+        <b>类别</b>
+        {stats.categories.filter(item=>item.count).map(({name,count})=><span key={name}>{name} {count}</span>)}
+      </div>
+      <small style={{color:'var(--detail)'}}>按全部已加载记录统计，不受筛选或分页影响。汇总仅含计数和占比，不含操作说明、命令或文件名等明细。</small>
+    </>}
+  </section>
 }
 
 export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
@@ -125,7 +162,7 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
   function download(format:AuditFormat) {
     if (busy || !matches.length) return
     warn('')
-    try { downloadAudit(matches,format) }
+    try { downloadAudit(format==='csv' ? auditCsv(matches) : auditJson(matches),format,auditFileName(format,new Date())) }
     catch { warn('无法启动审计日志下载，请检查浏览器下载设置。') }
   }
   const back = () => { if (!busy) { ask(false); warn('') } }
@@ -137,13 +174,15 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
       <button className="remove" disabled={busy} onClick={()=>void clear()}>确认清空</button></footer>
   </Modal>
 
-  return <Modal title="审计日志" className="audit-panel" close={close}>
+  // Wrapped controls can exceed a short window. Keep the title and pager reachable.
+  const body = <div style={{display:'flex',flexDirection:'column',flex:1,overflowY:'auto'}}>
     <div className="audit-meta">
       <Icon name="file" size={14}/>
       <span title={snapshot?.path}>{snapshot?.path ?? '审计日志文件'}</span>
       {snapshot && <b title={snapshot.sizeBytes + ' 字节'}>当前 {bytes(snapshot.sizeBytes,2)}</b>}
       <Button icon="refresh" label="刷新审计日志" disabled={busy} onClick={()=>void load()}/>
     </div>
+    <Summary snapshot={snapshot} busy={busy} warn={warn}/>
     <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',gap:8,margin:'12px 0 8px'}}>
       <div className="search" style={{flexBasis:210}}><Icon name="search"/>
         <input type="search" autoFocus aria-label="搜索审计日志" placeholder="搜索连接、操作、文件名、工具或命令"
@@ -182,7 +221,7 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
       </div>
     </div>
     {error && <div className="warning" role="alert">{error}</div>}
-    <div ref={list} className="audit-list" aria-busy={busy}>
+    <div ref={list} className="audit-list" aria-busy={busy} style={{minHeight:'min(150px,26vh)'}}>
       <table aria-label="操作记录">
         <thead><tr><th aria-sort="descending">本地时间 ↓</th>
           {compact ? <th style={{width:'auto'}}>连接 / 操作说明</th> :
@@ -194,6 +233,10 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
         {busy ? '正在读取日志…' : snapshot?.events.length ? <>没有匹配的操作记录{clearFilters}</> : '暂无操作记录'}
       </div>}
     </div>
+  </div>
+
+  return <Modal title="审计日志" className="audit-panel" close={close}>
+    {body}
     <footer style={{flexWrap:'wrap'}}>
       <button className="danger" disabled={busy || !snapshot} onClick={()=>{warn('');ask(true)}}><Icon name="trash" size={14}/>清空日志</button>
       <small>{api.preview ? '模拟数据 · 导出为明文' : '本机明文 · 尽力记录，请妥善保管导出文件'}</small>

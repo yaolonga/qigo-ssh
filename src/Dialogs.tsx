@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { address, hopLabel, loginChanged, type Backend, type Profile, type Ticket } from './api'
 import { Button, Icon } from './Icon'
+import { validateProfile, type ProfileIssue } from './profileValidation'
 
 export function Modal({ title, children, close, className }: {
   title:string; children:ReactNode; close:()=>void; className?:string
@@ -12,15 +13,20 @@ export function Modal({ title, children, close, className }: {
   </dialog>
 }
 
-function organization(group:string, text:string) {
-  const fields = text.split(/[,，]/)
-  if (fields.length > 16) throw Error('每条连接最多 16 个标签')
-  if (/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(group + text)) throw Error('分组和标签不能包含换行或控制字符')
-  const bytes = (s:string) => new TextEncoder().encode(s).length
-  const tags = [...new Set(fields.map(tag=>tag.trim()).filter(Boolean))]
-  if (bytes(group.trim()) > 64) throw Error('分组名称不能超过 64 个 UTF-8 字节')
-  if (tags.some(tag=>bytes(tag)>32)) throw Error('单个标签不能超过 32 个 UTF-8 字节')
-  return { group:group.trim(), tags }
+const fieldLabels = {name:'连接名称',host:'主机地址',port:'端口',username:'用户名',group:'分组',tags:'标签'}
+
+function ProfileInput({ field, issues, ...props }:ComponentProps<'input'> & {
+  field:ProfileIssue['field']; issues:ProfileIssue[]
+}) {
+  const hintId = useId()
+  const label = fieldLabels[field]
+  const issue = issues.find(item=>item.field === field)?.message
+  return <label style={{minWidth:0}}>{label}
+    <input {...props} aria-label={label} aria-invalid={!!issue} aria-describedby={issue ? hintId : undefined}/>
+    {issue && <span id={hintId} className="warning" style={{display:'block',textAlign:'left',marginTop:4,padding:'3px 5px'}}>
+      {issue}
+    </span>}
+  </label>
 }
 
 export function Editor({ api, original, servers, close, done }: {
@@ -33,11 +39,14 @@ export function Editor({ api, original, servers, close, done }: {
   const patch = (v:Partial<Profile>) => set(old => ({ ...old, ...v }))
   const moved = !!original.id && (original.host !== p.host.trim() || original.port !== p.port)
   const revoke = loginChanged(original,p)
+  const {issues} = validateProfile(p,tagText)
+  const reasonId = useId()
+  const reason = issues.length ? `请先检查${issues.map(issue=>fieldLabels[issue.field]).join('、')}，再保存连接。` : undefined
   async function save() {
+    const {profile} = validateProfile(p,tagText)
+    if (!profile || busy) return
     wait(true); error('')
     try {
-      const profile = { ...p, ...organization(p.group ?? '',tagText), name:p.name.trim(), host:p.host.trim(), username:p.username.trim() }
-      if (!profile.name || !profile.username || !profile.host || /[\s/@]/.test(profile.host)) throw Error('请检查名称、主机和用户名')
       if (moved) profile.fingerprint = null
       if (revoke) profile.mcp = false
       done(await api.invoke('save_server',{profile}),revoke)
@@ -45,13 +54,17 @@ export function Editor({ api, original, servers, close, done }: {
   }
   return <Modal title={p.id ? '编辑连接' : '新建连接'} close={close}>
     <form onSubmit={e => { e.preventDefault(); void save() }}>
-      <label>连接名称<input autoFocus required maxLength={128} value={p.name} onChange={e=>patch({name:e.target.value})} placeholder="例如 Web Production" /></label>
-      <div className="fields">
-        <label>主机地址<input required value={p.host} placeholder="IP 地址或域名" onChange={e=>patch({host:e.target.value})} /></label>
-        <label>端口<input type="number" required min={1} max={65535} value={p.port || ''} onChange={e=>patch({port:Number(e.target.value)})}/></label>
+      <ProfileInput field="name" issues={issues} autoFocus required maxLength={128}
+        value={p.name} onChange={e=>patch({name:e.target.value})} placeholder="例如 Web Production"/>
+      <div className="fields" style={{alignItems:'flex-start'}}>
+        <ProfileInput field="host" issues={issues} required value={p.host}
+          placeholder="IP 地址或域名" onChange={e=>patch({host:e.target.value})}/>
+        <ProfileInput field="port" issues={issues} type="number" required min={1} max={65535}
+          value={p.port || ''} onChange={e=>patch({port:Number(e.target.value)})}/>
       </div>
       <div className="profile-labels">
-        <label>用户名<input required autoComplete="off" value={p.username} onChange={e=>patch({username:e.target.value})}/></label>
+        <ProfileInput field="username" issues={issues} required autoComplete="off"
+          value={p.username} onChange={e=>patch({username:e.target.value})}/>
         <label>跳板机<select aria-label="跳板机" value={p.jumpProfileId ?? ''} onChange={e=>patch({jumpProfileId:e.target.value || null})}>
           <option value="">不使用跳板机</option>
           {servers.filter(s=>s.id !== p.id).map(s=><option key={s.id} value={s.id}>{s.name} · {address(s)}</option>)}
@@ -59,8 +72,10 @@ export function Editor({ api, original, servers, close, done }: {
       </div>
       {p.jumpProfileId && <p className="jump-hint">目标和每台跳板机都须先固定指纹。可先直连核对，或在「主机指纹」导入已核实的指纹。</p>}
       <div className="profile-labels">
-        <label>分组<input aria-label="分组" value={p.group ?? ''} placeholder="未分组" onChange={e=>patch({group:e.target.value})}/></label>
-        <label>标签<input aria-label="标签" value={tagText} placeholder="逗号分隔，最多 16 个" onChange={e=>setTagText(e.target.value)}/></label>
+        <ProfileInput field="group" issues={issues} value={p.group ?? ''}
+          placeholder="未分组" onChange={e=>patch({group:e.target.value})}/>
+        <ProfileInput field="tags" issues={issues} value={tagText}
+          placeholder="逗号分隔，最多 16 个" onChange={e=>setTagText(e.target.value)}/>
       </div>
       <label>认证方式</label>
       <div className="segmented">
@@ -80,7 +95,12 @@ export function Editor({ api, original, servers, close, done }: {
       {revoke && <p>地址、登录身份或跳板机已更改。保存后此连接及经它转发的连接将关闭 MCP，需重新授权。</p>}
       {api.preview && <p>演示模式 · 请勿填写实际连接信息</p>}
       {err && <div className="warning">{err}</div>}
-      <footer><button type="button" onClick={close}>取消</button><button disabled={busy} className="primary">保存连接</button></footer>
+      {reason && <p id={reasonId}>{reason}</p>}
+      <footer>
+        <button type="button" onClick={close}>取消</button>
+        <button disabled={busy || issues.length > 0} aria-describedby={reason ? reasonId : undefined}
+          title={reason} className="primary">保存连接</button>
+      </footer>
     </form>
   </Modal>
 }

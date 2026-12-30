@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Terminal } from '@xterm/xterm'
 import { Button, Icon } from './Icon'
 import { findMatches, stepMatch, visibleMatches } from './findMatches'
+import { matchOrdinal, searchSummary } from './searchSummary'
 
 type Props = { getTerminal:()=>Terminal|undefined; blocked:boolean }
 
@@ -48,8 +49,10 @@ function FindBar({term,input,close}:{
   const [revision,refresh] = useState(0)
   const [,scroll] = useState(0)
   const matches = useMemo(()=>findMatches(term,query,sensitive),[term,query,sensitive,revision])
-  const count = matches.starts.length
-  const current = Math.min(index,Math.max(0,count-1))
+  const {total:count,lineCount,firstLine,lastLine} = useMemo(
+    ()=>searchSummary(matches.starts,matches.cols),[matches])
+  const ordinal = matchOrdinal(index,count)
+  const current = ordinal-1
   const top = term.buffer.active.viewportY
   const screen = term.element?.querySelector('.xterm-screen')
   useEffect(()=>{
@@ -72,13 +75,25 @@ function FindBar({term,input,close}:{
   useLayoutEffect(()=>{
     if (count) reveal(0)
   },[query,sensitive])
-  function move(direction:1|-1) {
-    const next = stepMatch(current,direction,count)
+  function jump(next:number) {
+    if (!count) return
     select(next)
-    if (count) reveal(next)
+    reveal(next)
     input.current?.focus()
   }
-  return <div role="search" className="terminal-find">
+  function move(direction:1|-1) {
+    jump(stepMatch(current,direction,count))
+  }
+  return <div role="search" className="terminal-find" style={{containerType:'inline-size',flexWrap:'wrap',rowGap:0}}>
+    {/* Fit the controls and a second line of counts inside the 40px toolbar content. */}
+    <style>{`
+      @container (max-width: 600px) {
+        .terminal-find input { padding-block:3px }
+        .terminal-find > span {
+          order:1; flex-basis:100%; justify-content:center; font-size:min(11px, 3.8cqi); line-height:12px
+        }
+      }
+    `}</style>
     <Icon name="search" size={15}/>
     <input ref={input} autoFocus autoComplete="off" spellCheck={false} aria-label="搜索当前终端"
       placeholder="搜索当前终端" value={query} onChange={e=>{setQuery(e.target.value);select(0)}}
@@ -87,11 +102,20 @@ function FindBar({term,input,close}:{
         e.preventDefault()
         move(e.shiftKey?-1:1)
       }}/>
-    <output aria-live="polite">{!query?'':count?(current+1)+'/'+count:'无匹配'}</output>
+    <span style={{display:'flex',gap:6,whiteSpace:'nowrap'}}>
+      <output aria-live="polite">{!query?'':count?ordinal+'/'+count:'无匹配'}</output>
+      {count>0 && <span title="按匹配起点统计，当前缓冲区从第 1 行起算，自动折行另计">
+        {lineCount}行 首行{firstLine} 末行{lastLine}
+      </span>}
+    </span>
     <button className="square" aria-label="区分大小写" title="区分大小写" aria-pressed={sensitive}
       onClick={()=>{toggle(!sensitive);select(0);input.current?.focus()}}>Aa</button>
+    <button type="button" className="square" aria-label="首个匹配" title="首个匹配"
+      disabled={!count} onClick={()=>jump(0)}>首</button>
     <Button label="上一个匹配" icon="up" disabled={!count} onClick={()=>move(-1)}/>
     <Button label="下一个匹配" icon="down" disabled={!count} onClick={()=>move(1)}/>
+    <button type="button" className="square" aria-label="末个匹配" title="末个匹配"
+      disabled={!count} onClick={()=>jump(count-1)}>末</button>
     <Button label="关闭搜索" icon="close" onClick={close}/>
     {screen && createPortal(<div className="find-highlights" aria-hidden="true">
       {visibleMatches(matches,top,term.rows).map(({i,x,y,width})=>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Backend, Commands } from './api'
+import { snapshotAge } from './snapshotAge'
 
 export type SnapshotProps = {api:Backend; sessionId:string; visible:boolean}
 
@@ -37,8 +38,21 @@ export function useSessionSnapshot<K extends SnapshotCommand>(
 }
 
 export function SnapshotTime({time,busy}:{time:Date; busy:boolean}) {
-  return <div className="snapshot-time" role="status">
-    {busy ? '正在刷新…' : <>最后刷新 <time dateTime={time.toISOString()} title={time.toLocaleString('zh-CN')}>
-      {time.toLocaleTimeString('zh-CN',{hour12:false})}</time></>}
+  const [,tick] = useState(0)
+  useEffect(()=>{
+    if (busy) return
+    const timer = window.setInterval(()=>tick(n=>n+1),30_000)
+    return ()=>window.clearInterval(timer)
+  },[busy])
+
+  // Read the clock again after a failed refresh, even if the timestamp stayed the same.
+  const age = busy ? null : snapshotAge(time,new Date())
+  return <div className="snapshot-time" style={{display:'flex',flexWrap:'wrap',justifyContent:'center',overflowWrap:'anywhere'}}>
+    <span role="status">
+      {busy ? '正在刷新…' : !age ? '最后刷新时间未知' : <>最后刷新 <time dateTime={time.toISOString()} title={time.toLocaleString('zh-CN')}>
+        {time.toLocaleTimeString('zh-CN',{hour12:false})}</time></>}
+    </span>
+    {age && <span>（{age.label}）</span>}
+    {age?.freshness==='stale' && <span style={{color:'var(--amber)'}}>快照已陈旧，请手动刷新</span>}
   </div>
 }

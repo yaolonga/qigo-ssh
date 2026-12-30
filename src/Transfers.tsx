@@ -4,9 +4,11 @@ import { Modal } from './Dialogs'
 import { Icon } from './Icon'
 import { directions, phases, transferCsv, transferFileName, transferStatus, transferSummary, transferTotals } from './transferExport'
 import { transferList, type DirectionFilter, type TransferFilter } from './transferList'
+import { nextSort, sortTransfers, transferColumns, type TransferColumn, type TransferSort } from './transferSort'
 
 const phaseFilters = Object.keys(phases) as TransferFilter[]
 const directionFilters = Object.keys(directions) as DirectionFilter[]
+const sortColumns = Object.keys(transferColumns) as TransferColumn[]
 const policies = { skip:'跳过', overwrite:'覆盖', rename:'自动重命名' }
 const pending = (r:Transfer) => r.phase === 'waiting' || r.phase === 'running'
 
@@ -85,16 +87,18 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
   const [query,search] = useState('')
   const [filter,select] = useState<TransferFilter>('all')
   const [direction,setDirection] = useState<DirectionFilter>('all')
+  const [sort,setSort] = useState<TransferSort>(null)
   const list = useRef<HTMLDivElement>(null)
   const {rows,progress,conflict,refresh} = state
-  const {counts,matches,hiddenConflicts} = useMemo(()=>transferList(rows,query,filter,direction),
+  const {counts,matches:filtered,hiddenConflicts} = useMemo(()=>transferList(rows,query,filter,direction),
     [rows,query,filter,direction])
+  const matches = useMemo(()=>sortTransfers(filtered,sort),[filtered,sort])
   const summary = transferSummary(counts)
   const totals = useMemo(()=>transferTotals(rows),[rows])
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     failDownload(false)
-  },[query,filter,direction])
+  },[query,filter,direction,sort])
   function resetFilters() {
     search(''); select('all'); setDirection('all')
   }
@@ -158,6 +162,20 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
       {phaseFilters.map(key=><button key={key} aria-pressed={filter===key}
         onClick={()=>select(key)}>{phases[key]} {summary[key].count}{key!=='all' && ` (${summary[key].percent}%)`}</button>)}
       <small role="status">显示 {matches.length} / 共 {counts.all} 项</small>
+    </div>
+    <div className="process-tools" role="group" aria-label="传输队列排序" style={{marginTop:0}}>
+      <button type="button" aria-pressed={!sort} disabled={!matches.length} title="恢复队列顺序"
+        onClick={()=>setSort(null)}>队列顺序</button>
+      {sortColumns.map(column=>{
+        const {label,hint} = transferColumns[column]
+        const active = sort?.column===column
+        const next = nextSort(sort,column)
+        return <button type="button" key={column} data-sort={column} aria-pressed={active} disabled={!matches.length}
+          aria-label={label+(active ? (sort.descending?'，当前降序':'，当前升序') : '')}
+          title={'按'+label+(next.descending?'降序':'升序')+'排列。'+hint}
+          onClick={()=>setSort(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+      })}
+      <small>排序仅影响列表和 CSV，不改变任务执行顺序。</small>
     </div>
     {(query || filter!=='all' || direction!=='all') && <div className="snippet-tools">
       <small className="grow" role="status">

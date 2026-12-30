@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Backend, Snippet, SnippetDraft } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
@@ -6,6 +6,10 @@ import {
   examples, readSnippetFile, saveSnippetImport, serializeSnippets, snippetError,
   snippetLimit, type SnippetPreview,
 } from './snippet'
+import {
+  favoritesFirst, parseSnippetFavorites, pruneSnippetFavorites, serializeSnippetFavorites, toggleSnippetFavorite,
+} from './snippetFavorites'
+import { snippetCatalogCsv, snippetCatalogFileName, snippetSummary } from './snippetStats'
 import { utf8Length } from './commandText'
 
 type Text = Omit<SnippetDraft,'id'>
@@ -14,6 +18,31 @@ type Action = { kind:'edit'; draft:SnippetDraft } | { kind:'delete'; row:Snippet
   | { kind:'import'; preview:SnippetPreview }
 
 const pageSize = 50
+const favoritesKey = 'harbor-ssh.snippet-favorites.v1'
+
+function useSnippetFavorites(rows:readonly Snippet[]|undefined) {
+  const [{ids,available},setFavorites] = useState(()=>{
+    try {
+      return {ids:parseSnippetFavorites(window.localStorage.getItem(favoritesKey)),available:true}
+    } catch {
+      return {ids:new Set<string>(),available:false}
+    }
+  })
+  const favorites = useMemo(()=>rows ? pruneSnippetFavorites(ids,rows) : ids,[ids,rows])
+  const save = useCallback((next:Set<string>)=>{
+    // If reading failed, don't overwrite an unknown set with the temporary one.
+    let stored = available
+    if (stored) {
+      try { window.localStorage.setItem(favoritesKey,serializeSnippetFavorites(next)) }
+      catch { stored = false }
+    }
+    setFavorites({ids:next,available:stored})
+  },[available])
+  useEffect(()=>{
+    if (favorites.size!==ids.size) save(favorites)
+  },[favorites,ids,save])
+  return {favorites,storageAvailable:available,toggleFavorite:(id:string)=>save(toggleSnippetFavorite(favorites,id))}
+}
 
 function SnippetImport({ api, preview, done, close }: {
   api:Backend; preview:SnippetPreview; done:(saved:Snippet[])=>void; close:()=>void
@@ -100,6 +129,9 @@ export function SnippetLibrary({ api, target, fill, close }: {
   api:Backend; target?:string; fill:(command:string,name:string)=>boolean; close:()=>void
 }) {
   const [rows,setRows] = useState<Snippet[]>()
+  const summary = useMemo(()=>rows && snippetSummary(rows),[rows])
+  const {favorites,storageAvailable,toggleFavorite} = useSnippetFavorites(rows)
+  const [preferFavorites,setPreferFavorites] = useState(false)
   const [loadError,setLoadError] = useState('')
   const [query,search] = useState('')
   const [action,setAction] = useState<Action>()
@@ -132,13 +164,15 @@ export function SnippetLibrary({ api, target, fill, close }: {
     catch (e) { warn(e instanceof Error ? e.message : '无法读取片段文件') }
     finally { setBusy(false) }
   }
-  function exportAll() {
-    if (!rows) return
+  function exportAll(format:'json'|'csv') {
+    if (!rows?.length) return
     warn('')
     try {
-      const file = new Blob([serializeSnippets(rows)],{type:'application/json;charset=utf-8'})
+      const file = format==='csv'
+        ? new Blob(['\uFEFF',snippetCatalogCsv(rows)],{type:'text/csv;charset=utf-8'})
+        : new Blob([serializeSnippets(rows)],{type:'application/json;charset=utf-8'})
       const link = document.createElement('a')
-      link.download = 'harbor-snippets-v1.json'
+      link.download = format==='csv' ? snippetCatalogFileName(new Date()) : 'harbor-snippets-v1.json'
       link.href = URL.createObjectURL(file)
       try { link.click() }
       finally { setTimeout(()=>URL.revokeObjectURL(link.href),30_000) }
@@ -211,7 +245,8 @@ export function SnippetLibrary({ api, target, fill, close }: {
   }
   const needle = query.trim().toLowerCase()
   const matches = (row:Text) => [row.name,row.command,row.description].some(s=>s.toLowerCase().includes(needle))
-  const mine = rows?.filter(matches)
+  const filtered = rows?.filter(matches)
+  const mine = preferFavorites && filtered ? favoritesFirst(filtered,favorites) : filtered
   const builtins = examples.filter(matches)
 
   return <Modal title="命令片段库" close={close} className="snippet-library">
@@ -228,24 +263,54 @@ export function SnippetLibrary({ api, target, fill, close }: {
       {error || !target ? <span className="unavailable">{error || disconnected}</span> :
         <><Icon name="term"/><strong title={target}>{target}</strong><span>点击填入，核对后自行回车</span></>}
     </div>
+    {summary && <div className="container-summary" role="group" aria-label="全部个人片段汇总"
+      style={{margin:'0 0 12px'}}>
+      <span>个人片段共 {summary.total} 条</span>
+      <span>有说明 {summary.withDescription}</span>
+      <span>无说明 {summary.withoutDescription}</span>
+      <span title="忽略名称首尾空白，区分大小写">重名 {summary.duplicateGroups} 组</span>
+      <span>命令共 {summary.totalCharacters} 字符</span>
+      <span>最长命令 {summary.longestCommand} 字符</span>
+    </div>}
     <div className="snippet-results">
-      <h3>我的片段 {mine && <span className="count">{mine.length}</span>}
+      <h3 style={{flexWrap:'wrap'}}>我的片段 {mine && <span className="count">{needle && '匹配 '}{mine.length}</span>}
+        {rows && <>
+          <span className="count">收藏共 {favorites.size} 条</span>
+          <span className="process-tools" style={{margin:0}}>
+            <button type="button" aria-pressed={preferFavorites} onClick={()=>setPreferFavorites(value=>!value)}>
+              收藏优先
+            </button>
+          </span>
+        </>}
         {api.preview && <small>仅存于内存，刷新后清空</small>}</h3>
+      {rows && !storageAvailable && <div role="status" className="warning">
+        本地存储不可用，收藏更改仅在本次打开片段库时有效。
+      </div>}
       {loadError && <div role="alert" className="warning">{loadError}</div>}
       {!rows && !loadError && <div className="hint">正在读取片段…</div>}
-      {mine?.length===0 && <div className="hint">{needle?'没有匹配的个人片段':'还没有收藏的命令，可以新建片段或使用下方示例'}</div>}
-      {mine?.map(row=><div className="snippet-row" key={row.id}>
-        <button className="snippet-fill" title="填入当前终端" onClick={()=>insert(row)}>
-          <strong>{row.name}</strong>
-          <code className="snippet-command">{row.command}</code>
-          {row.description && <small>{row.description}</small>}
-        </button>
-        <div className="snippet-actions">
-          <Button label={'编辑 '+row.name} icon="edit" onClick={()=>edit(row)}/>
-          <Button label={'删除 '+row.name} icon="trash" danger onClick={()=>change({kind:'delete',row})}/>
-          <small>{new Date(row.updatedAt).toLocaleDateString('zh-CN')}</small>
+      {mine?.length===0 && <div className="hint">{rows?.length
+        ? '没有匹配的个人片段，仍可导出完整个人片段库。'
+        : '个人片段库为空，无法导出。可以新建或导入片段。'}</div>}
+      {mine?.map(row=>{
+        const starred = favorites.has(row.id)
+        return <div className="snippet-row" key={row.id}>
+          <button className="snippet-fill" title="填入当前终端" onClick={()=>insert(row)}>
+            <strong>{row.name}</strong>
+            <code className="snippet-command">{row.command}</code>
+            {row.description && <small>{row.description}</small>}
+          </button>
+          <div className="snippet-actions">
+            <button type="button" className={'square favorite'+(starred?' starred':'')}
+              aria-label={'收藏片段 '+row.name} aria-pressed={starred}
+              title={starred?'取消收藏':'收藏片段'} onClick={()=>toggleFavorite(row.id)}>
+              <Icon name="star"/>
+            </button>
+            <Button label={'编辑 '+row.name} icon="edit" onClick={()=>edit(row)}/>
+            <Button label={'删除 '+row.name} icon="trash" danger onClick={()=>change({kind:'delete',row})}/>
+            <small>{new Date(row.updatedAt).toLocaleDateString('zh-CN')}</small>
+          </div>
         </div>
-      </div>)}
+      })}
       <h3>内置巡检示例 <span className="read-only"><Icon name="lock" size={12}/>只读</span></h3>
       {!builtins.length && <div className="hint">没有匹配的示例</div>}
       <div className="snippet-examples" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,230px),1fr))'}}>
@@ -256,16 +321,19 @@ export function SnippetLibrary({ api, target, fill, close }: {
       </div>
     </div>
     <div className="process-tools">
-      <small>仅个人片段 · 明文 JSON，请勿包含敏感信息</small>
+      <small>两种格式均导出全部个人片段。JSON 含命令原文，CSV 目录仅含名称、说明和命令字符数。文件为明文，请勿包含敏感信息。</small>
       <span hidden><input type="file" accept=".json,application/json" ref={picker} onChange={e=>{
         const file = e.currentTarget.files?.[0]
         e.currentTarget.value = ''
         if (file) void previewFile(file)
       }}/></span>
-      <div>
+      <div style={{flexWrap:'wrap'}}>
         <button disabled={!rows} title={`harbor-snippets v1，最多 2 MiB、${snippetLimit} 条`}
           onClick={()=>picker.current?.click()}><Icon name="upload"/>导入片段</button>
-        <button disabled={!rows} onClick={exportAll}><Icon name="download"/>导出全部</button>
+        <button disabled={!rows?.length} onClick={()=>exportAll('json')}><Icon name="download"/>导出全部 JSON</button>
+        <button disabled={!rows?.length} onClick={()=>exportAll('csv')} title="导出全部个人片段的目录，不含命令原文">
+          <Icon name="download"/>导出目录 CSV
+        </button>
       </div>
     </div>
   </Modal>

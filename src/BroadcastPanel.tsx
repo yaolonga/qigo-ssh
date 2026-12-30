@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { address, type Backend, type Snippet } from './api'
 import type { Controls, Tab } from './Terminal'
 import { Button, Icon } from './Icon'
 import { examples } from './snippet'
 import { broadcastError, commandLimit, unsafeLine, utf8Length } from './commandText'
 import { broadcastCounts, broadcastTargets, dispatchBroadcast, terminalClosed, type Destination, type Outcome } from './broadcast'
+import { broadcastFileName, broadcastReport, broadcastSummary, type BroadcastFormat } from './broadcastReport'
 
 type Batch = {targets:Destination[]; rows:Outcome[]; done:boolean}
 
@@ -44,6 +45,51 @@ function Identity({target,current}:{target:Destination;current:string}) {
   </span>
 }
 
+function downloadReport(rows:readonly Outcome[],format:BroadcastFormat) {
+  const content = broadcastReport(rows,format,address)
+  const blob = format==='csv'
+    ? new Blob(['\uFEFF',content],{type:'text/csv;charset=utf-8'})
+    : new Blob([content],{type:'text/plain;charset=utf-8'})
+  const link = document.createElement('a')
+  const url = URL.createObjectURL(blob)
+  try {
+    link.href = url
+    link.download = broadcastFileName(format,new Date())
+    document.body.append(link)
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
+}
+
+function ReportActions({batch,close}:{batch:Batch;close:()=>void}) {
+  const hintId = useId()
+  const [failed,setFailed] = useState(false)
+  const canExport = batch.done && batch.rows.length>0
+  function download(format:BroadcastFormat) {
+    if (!canExport) return
+    try {
+      downloadReport(batch.rows,format)
+      setFailed(false)
+    } catch { setFailed(true) }
+  }
+  return <>
+    <p id={hintId}>{!batch.rows.length ? '暂无广播结果，无法导出。' :
+      !batch.done ? '广播完成后可导出完整报告。' :
+        '报告不含广播命令。连接名、登录地址和失败原因以明文导出，请妥善保管。'}</p>
+    {failed && <div className="warning" role="alert">无法发起下载，请检查下载设置后重试。</div>}
+    <div className="broadcast-tools" style={{flexWrap:'wrap'}}>
+      {(['txt','csv'] as const).map(format=>
+        <button key={format} disabled={!canExport} aria-describedby={hintId} onClick={()=>download(format)}>
+          <Icon name="download" size={14}/>导出 {format.toUpperCase()}
+        </button>)}
+      <span className="grow"/>
+      <footer style={{marginTop:0}}><button className="primary" onClick={close}>{batch.done?'完成':'收起'}</button></footer>
+    </div>
+  </>
+}
+
 export function BroadcastPanel({api,tabs,current,close,broadcast}:Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -60,7 +106,7 @@ export function BroadcastPanel({api,tabs,current,close,broadcast}:Props) {
   const {available,selected} = broadcastTargets(tabs,checked)
   const changed = selected.length!==checked.size
   const issue = rejected || broadcastError(command)
-  const counts = batch && broadcastCounts(batch.rows)
+  const summary = batch && broadcastSummary(broadcastCounts(batch.rows))
   const title = batch ? (batch.done?'广播结果':'正在广播') : review?'确认命令广播':'多终端命令广播'
 
   useLayoutEffect(()=>{
@@ -122,12 +168,13 @@ export function BroadcastPanel({api,tabs,current,close,broadcast}:Props) {
       {api.preview && <span className="demo">演示模式</span>}
       <span className="grow"/><Button label="关闭命令广播" icon="close" onClick={close}/>
     </header>
-    {batch && counts ? <>
-      <div className="broadcast-summary" role="status">
-        <strong>{batch.rows.length} / {batch.targets.length} 个目标</strong>
+    {batch && summary ? <>
+      <div className="broadcast-summary" role="status" style={{flexWrap:'wrap'}}>
+        <strong>{batch.done ? '共 '+summary.total : summary.total+' / '+batch.targets.length} 个目标</strong>
         <span className="grow"/>
-        <span className="success">成功 {counts.succeeded}</span>
-        <span className={counts.failed?'broadcast-failure':''}>失败 {counts.failed}</span>
+        <span className="success">成功 {summary.succeeded}</span>
+        <span className={summary.failed?'broadcast-failure':''}>失败 {summary.failed}</span>
+        {batch.done && summary.total>0 && <strong>成功率 {summary.successPercent}%</strong>}
       </div>
       <div className="broadcast-list" aria-label="逐项发送结果">
         {batch.targets.map((target,i)=>{
@@ -141,7 +188,7 @@ export function BroadcastPanel({api,tabs,current,close,broadcast}:Props) {
         })}
       </div>
       <p>成功表示输入已进入终端队列。请到各标签查看实际结果。{!batch.done && '关闭面板不会中止已确认的广播。'}</p>
-      <footer><button className="primary" onClick={close}>{batch.done?'完成':'收起'}</button></footer>
+      <ReportActions batch={batch} close={close}/>
     </> : review ? <>
       <div className="broadcast-summary"><strong>已选 {selected.length} 个目标</strong>
         <span className="grow"/><strong>发送后回车 · {enter?'是':'否'}</strong></div>
