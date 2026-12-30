@@ -6,9 +6,11 @@ import { formatEta, queueEta, smoothTransferSpeeds, transferEta, type TransferSp
 import { directions, phases, transferCsv, transferFileName, transferStatus, transferSummary, transferTotals } from './transferExport'
 import { transferList, type DirectionFilter, type TransferFilter } from './transferList'
 import { nextSort, sortTransfers, transferColumns, type TransferColumn, type TransferSort } from './transferSort'
+import { summarizeTransfers } from './transferSummary'
 
 const phaseFilters = Object.keys(phases) as TransferFilter[]
 const directionFilters = Object.keys(directions) as DirectionFilter[]
+const summaryDirections = directionFilters.filter(key=>key!=='all')
 const sortColumns = Object.keys(transferColumns) as TransferColumn[]
 const policies = { skip:'跳过', overwrite:'覆盖', rename:'自动重命名' }
 const pending = (r:Transfer) => r.phase === 'waiting' || r.phase === 'running'
@@ -75,6 +77,54 @@ function Meter({value:p,title,note,speed=p.speed,eta}:{
 
 function ByteCount({value}:{value:bigint}) {
   return <span title={value.toLocaleString('zh-CN')+' 字节'}>{bytes(Number(value))}</span>
+}
+
+function Volume({totals,count}:{totals:ReturnType<typeof transferTotals>; count:number}) {
+  return <>已传 <ByteCount value={totals.bytes}/>
+    {(!totals.unknown || totals.unknown<count) &&
+      <> · {totals.unknown?'已知大小':'总大小'} <ByteCount value={totals.knownTotal}/></>}
+    {totals.unknown>0 && <> · {totals.unknown} 项大小未知</>}
+  </>
+}
+
+function MatchSummary({rows}:{rows:readonly Transfer[]}) {
+  const summary = useMemo(()=>summarizeTransfers(rows),[rows])
+  const {all} = summary
+  const byteRate = (percent:number | null) => percent===null ? '—' : percent+'%'
+  return <details className="inventory-summary" style={{overflowWrap:'anywhere',fontVariantNumeric:'tabular-nums'}}>
+    <summary style={{padding:'4px 5px',gap:'2px 6px',flexWrap:'wrap'}}>
+      <Icon name="down" size={14}/>当前结果汇总
+      <span style={{marginLeft:'auto'}}>任务完成率 {all.taskPercent}%</span>
+      <span>字节完成率 {byteRate(all.bytePercent)}</span>
+      <span>失败 {all.failedPercent}%</span>
+      <span>已取消 {all.cancelledPercent}%</span>
+      <span>大小未知 {all.unknown} 项</span>
+    </summary>
+    <div style={{padding:'0 5px 5px'}}>
+      <small>共 {all.count} 项 · <Volume totals={all} count={all.count}/></small>
+      <div>已完成 {all.phases.completed.count} 项，失败 {all.phases.failed.count} 项，已取消 {all.phases.cancelled.count} 项。三项占比均按当前结果的任务数计算。</div>
+      <div>{all.bytePercent===null
+        ? (all.unknown===all.count?'所有任务大小未知':'已知总大小为 0 B')+'，无法计算字节完成率。'
+        : <>字节完成率按大小已知的任务计算，含失败和已取消项。已传 <ByteCount value={all.creditedBytes}/> / 总大小 <ByteCount value={all.knownTotal}/>，每项最多计入其总大小。</>}</div>
+    </div>
+    <table aria-label="当前结果按方向和状态汇总">
+      <thead><tr>
+        <th scope="col" style={{width:'16%'}}>状态</th>
+        {summaryDirections.map(key=><th key={key} scope="col" style={{width:'42%',minWidth:0}}>{directions[key]}</th>)}
+      </tr></thead>
+      <tbody>{phaseFilters.map(phase=><tr key={phase}>
+        <th scope="row" style={{position:'static'}}>{phase==='all'?'合计':phases[phase]}</th>
+        {summaryDirections.map(key=>{
+          const group = summary[key]
+          const part = phase==='all' ? group : group.phases[phase]
+          return <td key={key}>{part.count} 项
+            {part.count>0 && <> · <Volume totals={part} count={part.count}/></>}
+            {phase==='all' && part.count>0 && <small>任务完成率 {group.taskPercent}% · 字节完成率 {byteRate(group.bytePercent)}</small>}
+          </td>
+        })}
+      </tr>)}</tbody>
+    </table>
+  </details>
 }
 
 function Conflict({row,busy,resolve}:{row:Transfer; busy:boolean; resolve:(policy:TransferPolicy,all:boolean)=>void}) {
@@ -149,16 +199,12 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
     try { await fn() } catch (e) { warn(String(e)) }
     finally { await refresh(); wait(false) }
   }
-  return <Modal title="SFTP 传输队列" className="transfer-panel" close={close}>
+  // Keep the header and actions reachable when warnings and conflicts stack.
+  const body = <div style={{display:'flex',flexDirection:'column',minHeight:0,overflow:'auto'}}>
     <div className="transfer-total" style={{flexWrap:'wrap'}}>
       <div className="grow" style={{overflowWrap:'anywhere'}}>
         <strong>全队列 · 已完成 {counts.completed} / {rows.length}</strong>
-        {progress && <small>
-          已传 <ByteCount value={totals.bytes}/>
-          {(!totals.unknown || totals.unknown<rows.length) &&
-            <> · {totals.unknown?'已知大小':'总大小'} <ByteCount value={totals.knownTotal}/></>}
-          {totals.unknown>0 && <> · {totals.unknown} 项大小未知</>}
-        </small>}
+        {progress && <small><Volume totals={totals} count={rows.length}/></small>}
       </div>
       {progress && <Meter value={progress} title="总进度" note="进度不含失败和已取消项"
         speed={speeds?.queue} eta={totalEta}/>}
@@ -209,6 +255,7 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
       <button className="reset-filters" onClick={resetFilters}>清除筛选</button>
     </div>}
     <div className="transfer-list" ref={list}>
+      {matches.length>0 && <MatchSummary rows={matches}/>}
       {matches.map(r=><div className={'transfer-row '+r.phase} key={r.id}>
         <Icon name={r.direction} size={17}/>
         <div className="transfer-name">
@@ -229,6 +276,9 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
           :state.error?'队列读取失败，无法导出 CSV。':'正在读取队列…'}
       </div>}
     </div>
+  </div>
+  return <Modal title="SFTP 传输队列" className="transfer-panel" close={close}>
+    {body}
     <small>{api.preview ? '演示模式仅模拟文件。上传示例中的 retry.zip 首次传输会失败，可点击重试。'
       : '同一连接按顺序传输。上传中止可能留下 .part 文件，下载中止会清理临时文件。'}</small>
     <footer>

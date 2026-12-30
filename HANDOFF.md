@@ -1,4 +1,4 @@
-# qigo-ssh（栖构 SSH）v1 交接 · 第二十轮整合收尾
+# qigo-ssh（栖构 SSH）v1 交接 · 第二十一轮整合收尾
 
 ## 总目标与验收
 
@@ -8,7 +8,7 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 
 **兼容标识**　应用标识 `dev.harbor.ssh`、环境变量 `HARBOR_SSH_DATA`、`harbor-settings` 和 `harbor-snippets` 等格式名、`harbor-*.csv` 等下载文件名、`harbor-ssh.` 开头的存储键、MCP 示例服务键 `harbor-ssh` 及 SFTP 临时文件 `.harbor-*.part` 均保留。详见[更名与数据兼容](README.md#更名与数据兼容)。
 
-**主线 session41**　第二十轮四项功能已合入 `master` 的 `b9ce5b3`。本次只更新两份根文档，已对照[分支记录与主线源码](#第二十轮记录与源码核对)核实转发风险检查、连通性延迟分级、磁盘挂载分类和指标超限时段。[主线复验](#第二十轮主线复验)生产构建通过，新增 Node 专项 **71/71 通过**。最近的全量 Node 记录仍是第十八轮的 890/890。本轮未跑全量回归。原生桌面、Windows 真机、真实主机与真实数据库未验收。Windows 打包、qigo 栖构集成及遗留问题见[下一步](#未完成与下一步第一条指令)。Gemini 暂停。
+**主线 session42**　第二十一轮四项功能已合入 `master` 的 `09edd0d`。本次只更新 `README.md` 和 `HANDOFF.md`，已核对[四份并行记录、合并历史与源码](#第二十一轮记录与源码核对)。[主线复验](#第二十一轮主线复验)新增 Node 专项 **69/69 通过**，`npm run build` 内存构建通过。最近的全量 Node 记录仍是第十八轮的 890/890。本轮未跑全量回归。原生桌面、Windows 真机、真实主机与真实数据库未验收。Windows 打包 workflow 待用户手动添加，qigo 栖构集成及遗留问题见[下一步](#未完成与下一步第一条指令)。Gemini 暂停。
 
 ## 已完成改动
 
@@ -103,6 +103,24 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 | `3d7554c` | [连通性延迟分级](docs/parallel/reachability-bands.md) · `bfafb15` | 七档占比按全部连接，状态占比按已完成数，九列 CSV 保留原字段 |
 | `04e4113` | [磁盘挂载分类](docs/parallel/disk-group.md) · `4c39582` | 按挂载点首段分五类，全快照统计数量和容量，分类、使用率与关键词取交集 |
 | `b9ce5b3` | [指标超限时段](docs/parallel/metric-episodes.md) · `0ff385b` | 已加载趋势点按最近确认的阈值逐项估算超限段数、总时长与最长段 |
+| `bb6ac4b` | 第二十轮文档整合 | session41 的两份根文档已提交，新增 Node 专项 71/71 |
+| `8f4ba8b` | [审计按日趋势](docs/parallel/audit-trend.md) · `7dac59b` | 按成功读取时的本地日期统计七天，显示总量峰值和最长连续有失败记录的时段 |
+| `c9bf463` | [网卡地址分类](docs/parallel/interface-address.md) · `9e7802b` | 每类分列地址条目数和接口数，四项条件按接口取交集，七列 CSV 展开所有匹配接口的全部地址 |
+| `f61aea5` | [端口协议与绑定汇总](docs/parallel/port-summary.md) · `4938206` | 按协议、IP 版本、端口段和绑定范围统计套接字，另计不同端口号，六列 CSV 保留匹配行 |
+| `09edd0d` | [服务状态组合汇总](docs/parallel/service-summary.md) · `cc14ff9` | 按加载与活动状态组合计数，异常总数按服务去重，五列 CSV 跟随三项交集和排序 |
+
+## 第二十一轮记录与源码核对
+
+四个功能提交的父提交均为 `b9ce5b3`。主线先纳入第二十轮文档 `bb6ac4b`，再按上表顺序合并四路。已核对 `git log`、各合并提交的第二父提交及文件差异。每路组件、纯函数、专项测试、并行记录各一份，与 `09edd0d` 和本次工作区内容一致，共 16 个文件，覆盖 `bb6ac4b..09edd0d` 全部变更。分支记录中的未提交状态只描述当时的工作树，无需重复合并。
+
+| 功能 | 主线实现与数据范围 |
+| --- | --- |
+| [审计按日趋势](README.md#审计按日趋势) | `AuditLog.tsx` 在 `read_audit` 成功时保存 `loadedAt`，把 `snapshot.events` 和该时刻传给 `auditTrend.ts` 的 `auditTrend`。明细筛选时钟 `now` 独立更新。汇总 CSV 仍由 `auditSummary.ts` 生成。 |
+| [网卡地址分类](README.md#网卡地址分类) | `Interfaces.tsx` 对完整快照调用 `interfaceAddress.ts` 的 `summarizeInterfaceAddresses`。`filterInterfaces` 先取关键词、仅 UP 与地址族交集，`filterInterfaceAddresses` 再按接口筛分类。`sortInterfaces` 的结果同时供列表和 `interfaceCsv` 使用。 |
+| [端口协议与绑定汇总](README.md#端口协议与绑定汇总) | `Ports.tsx` 用 `portSummary.ts` 的 `summarizePorts` 处理完整快照。`filterSummaryPorts` 先排除不匹配的版本、端口段和细分绑定，再经 `filterPorts` 和 `sortPorts` 得到列表与 `portsCsv` 共用的行。 |
+| [服务状态组合汇总](README.md#服务状态组合汇总) | `Services.tsx` 调用 `serviceSummary.ts` 的 `serviceCombinationSummary` 统计完整快照，`runningPercent` 复用 `serviceList` 的全量计数。`filterServiceCombination` 筛选状态和搜索的匹配项，`sortServices` 决定列表与 `serviceCsv` 的行序。 |
+
+四项只在前端处理已读数据，未新增 IPC、远端请求、轮询、审计字段、持久化或 MCP 权限。各项计数和筛选边界见[第二十一轮功能口径](#第二十一轮功能口径)。
 
 ## 第二十轮记录与源码核对
 
@@ -269,9 +287,35 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 
 ## 已运行验证与真实结果
 
+### 第二十一轮主线复验
+
+在 `master` 的 `09edd0d` 使用 Node.js 22.14.0、npm 10.9.2、已有依赖和假数据离线执行。按[复验 shell](#本工作区复验-shell)限定单核和单并发，先合跑下表四份新增脚本，再执行 `npm run build`，两条命令均退出 0。
+
+| 新增脚本 | 本轮通过 | 覆盖的边界 |
+| --- | ---: | --- |
+| `scripts/test-audit-trend.mjs` | 16/16 | 跨年、闰日、尼泊尔时区、23 和 25 小时日、首尾毫秒、非法时间、空日、取消、失败率舍入、峰值与连续段并列、跨页重复、明细零匹配和字段隔离 |
+| `scripts/test-interface-address.mjs` | 23/23 | 网段两端、合法前缀、错族与无效文本、重复条目、仅回环、空快照、刷新替换、四项交集与清除、三键双向排序、CSV 转义。1,024 个接口中命中一个接口的第 128 条地址，仍导出该接口全部 128 条 |
+| `scripts/test-port-summary.mjs` | 15/15 | 空快照、通配符、接口后缀、映射地址、跨协议去重、端口段边界、异常值、交叉计数与五项交集。排除 `NaN` 后顺序正确，2,048 条中逐行核对 256 条降序 CSV |
+| `scripts/test-service-summary.mjs` | 15/15 | 原值组合、异常重叠与近似值、百分比舍入、三项交集、空快照、组合消失与恢复、两键双向和 CSV。2,048 项中逐行核对 1,024 行导出，另测 2,048 种不同组合 |
+
+**Node 专项合计 69/69 通过**，失败、取消、跳过、待办均为 0。Node 提示类型剥离仍为实验功能。四份分支记录中的 60/60、49/49、60/60、48/48 各含既有测试，未累加到本次结果，也未据此推算全量通过数。
+
+**生产构建**　TypeScript 5.8.3 的 `tsc --noEmit` 通过，Vite 6.4.6 转换 161 个模块。仅对 Vite 构建子进程加载内存配置，复用项目配置并设 `envFile=false`、`build.write=false`。内存中生成 6 个产物，共 1,079,248 字节，主 JS 567,839 字节，gzip 后 180,172 字节，压缩前仍超过 500 kB。主包中已核对 `auditTrend.ts`、`interfaceAddress.ts`、`portSummary.ts` 和 `serviceSummary.ts`。构建前后 `dist/` 原有 6 个文件的 SHA-256 校验值一致。
+
+**README 示例复算**　用 esbuild 在内存加载项目函数、`preview.ts` 的演示数据及合成假记录，四组检查通过，单列于 69 项之外。
+
+- 纽约本地中午读取 8 条当日演示记录，其中 2 条失败，失败率 25%。来源 MCP、只看失败匹配 1 条，再搜 `exec_command` 零匹配。另造 6 条记录，当天成功、失败、取消各 1 条，失败率 33%，前一天也有失败，连续 2 天。另有无效时间和时段外各 1 条，汇总 CSV 总计仍为 6。
+- Web Production 的 IPv4 公网有 2 条、1 个接口，IPv6 全局有 2 条、2 个接口。选 IPv6 全局和仅 UP，按地址数升序为 `tunnel0`、`ens3`。再搜 `2.11/24`，七列 CSV 保留 `ens3` 的 3 条地址。Database 01 选无地址、仅 UP 和 IPv4 公网时零匹配，清除分类后导出 `db1` 一行，地址族和地址留空。
+- Web Production 的 6 条监听有 5 个不同端口号，IPv4、IPv6、未知分别为 3、2、1 条，系统、注册、动态分别为 5、1、0 条。选 TCP、IPv6、系统、全部地址并搜 `worker`，六列 CSV 仅一行，保留两个进程。清除后按端口降序核对了全部 6 行的范围标签。
+- Web Production 的 6 项服务有 4 种组合，`loaded × active` 有 3 项，再选运行中剩 2 项。运行中和失败分别占 33%、17%。按状态升序导出全部异常，五列 CSV 先列 `tide-sync.service` 后列 `beacon-export.service`。另造 `error × failed`，两项分计各 1，异常合计 1。
+
+**文档复核**　README 的 189 处本地链接和 37 张表格、HANDOFF 的 140 处本地链接和 33 张表格均通过路径、锚点与列数检查。4 个 JSON 示例和 2 条 JSONL 可解析，17 段 shell 通过 `bash -n` 语法检查。已核对第二十一轮复验命令与实际执行内容一致，`git diff --check` 通过。
+
+**验收边界**　未跑全量 Node、浏览器回归、Rust 或 Tauri 检查。未验证默认构建写盘、原生桌面与 WebView、实际下载落盘、Windows 真机或打包安装。未连接真实主机或数据库，未实测本机审计文件读写及远端 `ip`、`ss`、`systemctl` 输出。各分支的模拟交互、枚举检查与静态布局估算只作历史参考。
+
 ### 第二十轮主线复验
 
-在 `master` 的 `b9ce5b3` 用 Node.js 22.14.0、npm 10.9.2、已有依赖和假数据离线执行。按[复验 shell](#本工作区复验-shell)限定单个 CPU 和单并发，先合跑四份新增测试，再执行 `npm run build`，两条命令均退出 0。
+在 `master` 的 `b9ce5b3` 用 Node.js 22.14.0、npm 10.9.2、已有依赖和假数据离线执行。限定单个 CPU 和单并发，先合跑四份新增测试，再执行 `npm run build`，两条命令均退出 0。原复验命令保存在 `bb6ac4b` 的 `HANDOFF.md`。
 
 | 新增脚本 | 本轮通过 | 覆盖的边界 |
 | --- | ---: | --- |
@@ -592,7 +636,7 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 
 ### 本工作区复验 shell
 
-在主线根目录的新 Bash 中执行，使用工作区已有依赖。第二十轮只跑下列四份脚本，不展开 `scripts/test-*.mjs`。本机允许使用 CPU 0，两条命令均用 `taskset` 限定在该核上。
+在主线根目录的新 Bash 中执行，使用工作区已有依赖。第二十一轮只跑下列四份脚本，不展开 `scripts/test-*.mjs`。本机允许使用 CPU 0，两条命令均用 `taskset` 限定在该核上。
 
 ```bash
 set -eo pipefail
@@ -603,12 +647,12 @@ export npm_config_offline=true npm_config_logs_max=0 npm_config_update_notifier=
 export GOMAXPROCS=1 RAYON_NUM_THREADS=1 UV_THREADPOOL_SIZE=1 CARGO_BUILD_JOBS=1
 export NODE_OPTIONS="--v8-pool-size=1"
 taskset -c 0 node --experimental-strip-types --test --test-concurrency=1 --test-reporter=spec \
-  scripts/test-forward-health.mjs scripts/test-reachability-bands.mjs \
-  scripts/test-disk-group.mjs scripts/test-metric-episodes.mjs
+  scripts/test-audit-trend.mjs scripts/test-interface-address.mjs \
+  scripts/test-port-summary.mjs scripts/test-service-summary.mjs
 ```
 
 <details>
-<summary>第二十轮的 npm run build 复验命令（在同一 shell 执行，保留已有 dist/）</summary>
+<summary>第二十一轮的 npm run build 复验命令（在同一 shell 执行，保留已有 dist/）</summary>
 
 本次沿用第十九轮的内存构建方式。通过 `NODE_OPTIONS` 仅为 Vite 构建子进程提供内存配置。外层 `native` 加载虚拟模块，内层 `runner` 读取原项目配置。设置 `envFile=false` 和 `build.write=false`，在 `generateBundle` 中统计大小并核对四个模块。未创建配置文件，未改构建脚本。常规 `npm run build` 默认会写入 `dist/`。
 
@@ -618,7 +662,7 @@ import {register} from 'node:module'
 import {isMainThread} from 'node:worker_threads'
 import {pathToFileURL} from 'node:url'
 if (isMainThread && process.argv[1]?.endsWith('/vite/bin/vite.js') && process.argv[2]==='build') {
-  const file = 'session41-memory.vite.mjs'
+  const file = 'session42-memory.vite.mjs'
   const vite = pathToFileURL('node_modules/vite/dist/node/index.js').href
   const source = `
     import { loadConfigFromFile } from '${vite}'
@@ -634,8 +678,8 @@ if (isMainThread && process.argv[1]?.endsWith('/vite/bin/vite.js') && process.ar
             total += data.length
             console.log(item.fileName, data.length, 'bytes, gzip', gzipSync(data).length)
             if (item.type === 'chunk') {
-              const modules = Object.keys(item.modules).filter(id => /\\/(forwardHealth|reachabilityBands|diskGroup|metricEpisodes)\\.ts$/.test(id))
-              if (modules.length) console.log('Round 20:', modules.map(id => id.split('/').pop()).join(', '))
+              const modules = Object.keys(item.modules).filter(id => /\\/(auditTrend|interfaceAddress|portSummary|serviceSummary)\\.ts$/.test(id))
+              if (modules.length) console.log('Round 21:', modules.map(id => id.split('/').pop()).join(', '))
             }
           }
           console.log('In-memory bundle:', Object.keys(bundle).length, 'files,', total, 'bytes')
@@ -686,9 +730,11 @@ node --experimental-strip-types --test scripts/test-*.mjs
 
 ## 未完成与下一步第一条指令
 
-**提交状态**　session41 按指定身份对 `README.md` 和 `HANDOFF.md` 执行了一次 `git commit --only`。沙箱中的 Git 元数据只读，无法创建 `.git/index.lock`，退出码 128。未重试，两份文档保留在工作区，未暂存，未生成提交。
+**提交状态**　session41 的根文档已在 `bb6ac4b` 提交。session42 按指定身份执行了一次 `git commit --only`，仅指定 `README.md` 和 `HANDOFF.md`，排除 `node_modules` 软链、`.local/` 和 `dist/`。沙箱中的 Git 元数据只读，无法创建 `.git/index.lock`，退出码 128。未重试，未生成提交，两份文档以未暂存状态保留在工作区。
 
-**下一步第一条指令**　在主线根目录执行 `git status -sb`，再用 `git log -1 --oneline` 核对最新提交。第十九轮整合已提交于 `f39e3f1`，第二十轮四项功能已合并至 `b9ce5b3`。session41 仅涉及 `README.md` 和 `HANDOFF.md`，排除 `node_modules`、`.local/` 和 `dist/`。
+**下一步第一条指令**　在主线根目录执行 `git status -sb`，再用 `git log -1 --oneline` 核对最新提交。第二十一轮四项功能已合并至 `09edd0d`。若两份根文档仍在工作区，用 `git diff -- README.md HANDOFF.md` 核对待提交内容。
+
+**第二十一轮待验**　按 [README 桌面验收清单](README.md#尚待桌面验收)在原生 WebView 用假数据核对 750×520、紧凑与宽窗口的换行、滚动、键盘、读屏和实际下载。重点看审计跨午夜与刷新失败、分类和无地址交集、端口绑定行与下拉框同步、服务组合消失与日志返回。检查网卡、端口和服务列表在刷新失败后是否保留旧快照及导出行序。全量回归另行安排。
 
 **第二十轮待验**　按 [README 桌面验收清单](README.md#尚待桌面验收)在原生 WebView 用假数据核对 750×520 和更窄窗口的换行、滚动、焦点、读屏与实际下载。重点检查隐藏对端冲突与状态不可用、复测时两组占比、分类汇总折叠与刷新失败、超限时段的阈值共享和重置后读回失败。全量回归另行安排。
 
@@ -719,6 +765,16 @@ node --experimental-strip-types --test scripts/test-*.mjs
 ## 关键约束与已排雷结论
 
 - **工作范围**　只在本项目主线操作，不触碰其他 worktree。遵守根目录 `AGENTS.md`，不读凭据或配置目录，不把真实密钥写入代码、日志、文档或测试。只用假数据和项目内临时目录，不连真实主机或数据库，不安装系统包。本轮仅改 `README.md`、`HANDOFF.md`，未改源码、测试、脚本、`style.css` 或 `themes.css`。共享机器只跑授权范围内的验证。
+
+### 第二十一轮功能口径
+
+以下四项以本节及 README 对应章节为准。前轮记录保留当时的筛选条件和标签。
+
+- **审计按日趋势**　从成功读取当天往前六天的本地零点到 `loadedAt`，含两端，逐日按午夜分界，空日补零。有效时间为 0 至 8,640,000,000,000,000 的整数毫秒。无效时间与合法但时段外的事件分别列数，仍计入全量汇总。重复事件逐条计。SFTP 取消优先于成败，计入当天分母。失败率四舍五入到整数，空日 0%。连续至少两天每天有失败才提示，按失败条数判断。非空日总量峰值和最长连续段并列均取最近一次。跨午夜的明细筛选不移动趋势窗口。读取失败清空快照，所有导出字段和范围不变。
+- **网卡地址分类**　按[地址范围表](README.md#网卡地址分类)逐条统计。前缀只校验，不掩掉主机位。同一类内接口计一次，重复地址逐条计。仅回环要求非空且全部回环，IPv4 映射地址属其他特殊地址。公网和全局标签不判断可达性。四项条件可命中同一接口的不同地址。七列 CSV 先 IPv4 后 IPv6 展开所有地址，无地址保留一行。零匹配可逐项清除，有快照仍可排序。
+- **端口协议与绑定**　按套接字统计，只有有效端口号跨协议、版本和绑定去重。系统、注册、动态分别为 1–1023、1024–49151、49152–65535，非法值单列异常。`*` 的版本未知，绑定为全部地址。映射回环算 IPv6 和仅回环。范围下拉框的「其他」含指定地址与地址未知，排序及六列 CSV 仍用「全部地址、仅本机、其他」。五项条件命中同一行。先排除不匹配的端口段，避免异常值干扰默认数值排序。
+- **服务状态组合**　按原值 `[load, active]` 分组，以 JSON 数组作为选项键，按首次出现排列。仅 `active/running` 算运行中，`active/exited` 归其他。运行中、失败分别除以服务总数，独立四舍五入，空快照为 0%。`active=failed` 与 `load` 精确匹配 `masked`、`not-found`、`error`、`bad-setting` 可重叠，异常总数按服务去重。组合或异常、状态、关键词取交集，五列 CSV 保留原字段。组合消失保留 0 项，恢复时重新匹配，日志返回保留筛选和排序。
+- **三个只读列表**　完整快照统计包含隐藏行。筛选和清除保留排序，清除按钮聚焦搜索框。刷新中或失败后仍可使用上次成功的列表和 CSV。空快照或零匹配均禁用下载，端口和服务同时禁用排序。
 
 ### 第二十轮功能口径
 

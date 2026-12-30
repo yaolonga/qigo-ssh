@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { routeFor, type Backend, type Profile } from './api'
@@ -11,6 +11,7 @@ import {
   bandFilters, filterReachabilityBands, reachabilityBand, reachabilityBandSummary, type BandFilter, type LatencyResult,
 } from './reachabilityBands'
 import { nextSort, reachabilityColumns, type ReachabilityColumn, type ReachabilitySort } from './reachabilitySort'
+import { expiredReachabilityCount, expiryMinutes, reachabilitySummary } from './reachabilitySummary'
 
 export function useReachability(api:Backend, index:Map<string,Profile>) {
   const [checks,setChecks] = useState(new Map<string,Check>())
@@ -126,6 +127,43 @@ function resultLabel(row:LatencyResult) {
   return label+' · '+row.latencyMs+' ms'+(band==='unreachable' ? '' : ' · '+bandFilters[band].label)
 }
 
+function ExpiredChecks({rows}:Pick<ReturnType<typeof reachabilityView>,'rows'>) {
+  const [,tick] = useState(0)
+  useEffect(()=>{
+    const refresh = ()=>tick(n=>n+1)
+    const timer = window.setInterval(refresh,30_000)
+    document.addEventListener('visibilitychange',refresh)
+    return ()=>{
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange',refresh)
+    }
+  },[])
+  const expired = expiredReachabilityCount(rows,Date.now())
+  return <span style={{color:expired ? 'var(--amber)' : undefined}} title="仅统计已完成的检测。过期结果仍参与汇总，可在侧栏手动复测。">
+    过期 {expired}（超过 {expiryMinutes} 分钟）
+  </span>
+}
+
+function latency(ms:number|null) {
+  return ms===null ? '未知' : ms+' ms'
+}
+
+function LatencySummary({sampleCount,medianMs,p95Ms,slowest}:ReturnType<typeof reachabilitySummary>) {
+  const target = slowest && reachabilityAddress(slowest)
+  const scope = slowest?.isJump ? ' · 仅测跳板机 '+slowest.checkedName : ''
+  return <div className="container-summary" style={{margin:'0 0 5px',gap:8,fontVariantNumeric:'tabular-nums'}}>
+    <span title="统计全部有效耗时，含不可达。偶数条取中间两项的平均值为中位数。P95 按升序取第 ⌈样本数 × 0.95⌉ 项。">
+      延迟 {sampleCount} 条 · 中位数 <strong>{latency(medianMs)}</strong> · P95 <strong>{latency(p95Ms)}</strong>
+    </span>
+    {slowest ? <span style={{display:'flex',gap:4,flex:'1 1 auto',minWidth:0,justifyContent:'flex-end'}}
+      title={slowest.name+' · '+target+scope}>
+      <span style={{whiteSpace:'nowrap'}}>最慢目标{slowest.isJump && '（仅测跳板机）'}</span>
+      <bdi style={{minWidth:0,overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis',color:'var(--bright)'}}>{slowest.name?.trim() || target}</bdi>
+      <span style={{color:colors[slowest.status],flexShrink:0}}>{statusLabels[slowest.status]} · {latency(slowest.latencyMs)}</span>
+    </span> : <span>最慢目标 未知</span>}
+  </div>
+}
+
 function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLUListElement>(null)
@@ -135,9 +173,12 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
   const [band,setBand] = useState<BandFilter>('all')
   const [sort,setSort] = useState<ReachabilitySort>(null)
   const [downloadFailed,failDownload] = useState(false)
-  const {rows,summary,progress} = useMemo(()=>reachabilityView(index,checks),[index,checks])
+  const view = useMemo(()=>reachabilityView(index,checks),[index,checks])
+  const {rows,progress} = view
+  const summary = useMemo(()=>reachabilitySummary(view),[view])
+  const {statuses,completed} = summary
   const bands = useMemo(()=>reachabilityBandSummary(rows),[rows])
-  const {matches:filtered,counts} = useMemo(()=>filterReachabilityRows(rows,filter,query,sort),[rows,filter,query,sort])
+  const {matches:filtered} = useMemo(()=>filterReachabilityRows(rows,filter,query,sort),[rows,filter,query,sort])
   const matches = useMemo(()=>filterReachabilityBands(filtered,band),[filtered,band])
   useLayoutEffect(()=>{
     const panel = dialog.current!
@@ -173,17 +214,19 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
     onCancel={e=>{e.preventDefault();close()}}>
     <header><h2>TCP 连通性汇总</h2><Button label="关闭连通性汇总" icon="close" onClick={close}/></header>
     <div className="container-summary" style={{marginInline:0}}>
-      <span>共 {index.size} 个连接 · 已完成 {summary.all.count}</span>
+      <span>共 {statuses.all.count} 个连接 · 已完成 {completed} · 可达率 {statuses.reachable.percent}%</span>
       <span>未发起 {progress.unchecked} · 等待检测 {progress.queued} · 检测中 {progress.running}</span>
+      <ExpiredChecks rows={rows}/>
     </div>
+    <LatencySummary {...summary}/>
     <div className="snippet-tools">
       <div className="container-counts" role="group" aria-label="按检测状态筛选"
         style={{display:'flex',flex:'1 1 100%',flexWrap:'wrap',padding:0,gap:6}}>
         {filters.map(key=><button type="button" key={key} aria-pressed={filter===key} onClick={()=>select(key)}
           style={{flex:'1 1 100px',fontSize:12}}>
-          <b style={{color:colors[key]}}>{counts[key]}</b>
+          <b style={{color:colors[key]}}>{statuses[key].count}</b>
           {statusFilters[key]}
-          {key!=='all' && key!=='unchecked' && ' · '+summary[key].percent+'%'}
+          {key!=='all' && key!=='unchecked' && ' · '+statuses[key].percent+'%'}
         </button>)}
       </div>
       <div className="container-counts" role="group" aria-label="按延迟分档筛选"
@@ -222,7 +265,7 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
         title="按列表顺序导出当前筛选结果为 CSV"><Icon name="download" size={15}/>导出 CSV</button>
     </div>
     <div className="container-summary" style={{marginInline:0}}>
-      <span role="status">显示 {matches.length} / {counts.all} 个连接</span>
+      <span role="status">显示 {matches.length} / {statuses.all.count} 个连接</span>
       <span>未检测含等待和检测中。状态占比按已完成数，延迟分档占比按全部连接。</span>
     </div>
     {downloadFailed && <div className="warning" role="alert">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
