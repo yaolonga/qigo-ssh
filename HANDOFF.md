@@ -1,4 +1,4 @@
-# qigo-ssh（栖构 SSH）v1 交接 · 第十八轮整合收尾
+# qigo-ssh（栖构 SSH）v1 交接 · 第十九轮整合收尾
 
 ## 总目标与验收
 
@@ -8,7 +8,7 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 
 **兼容标识**　应用标识 `dev.harbor.ssh`、环境变量 `HARBOR_SSH_DATA`、`harbor-settings` 和 `harbor-snippets` 等格式名、`harbor-*.csv` 等下载文件名、`harbor-ssh.` 开头的存储键、MCP 示例服务键 `harbor-ssh` 及 SFTP 临时文件 `.harbor-*.part` 均保留。详见[更名与数据兼容](README.md#更名与数据兼容)。
 
-第十八轮整合已完成。两项功能已合入 `master` 的 `54df241`。已按[主线源码](#第十八轮记录与源码核对)整合连通性状态筛选和终端搜索历史，更新快捷键测试。[本轮主线复验](#第十八轮主线复验)生产构建通过，Node **890/890 通过**。第十九轮两路在研。Windows 打包、qigo 栖构集成和既有待核对项见[下一步](#未完成与下一步第一条指令)。Gemini 暂停。
+**主线 session40**　第十九轮四项功能已合入 `master` 的 `e510720`。本次仅更新两份根文档，已对照[分支记录与主线源码](#第十九轮记录与源码核对)核实广播历史、远端容器健康筛选、指标采样缺口和传输 ETA。[主线复验](#第十九轮主线复验)生产构建通过，新增 Node 专项 **56/56 通过**。最近的全量 Node 结果仍为第十八轮的 890/890。本轮未做全量回归。原生桌面、Windows 真机、真实主机与数据库未验收。Windows 打包、qigo 栖构集成及遗留问题见[下一步](#未完成与下一步第一条指令)。Gemini 暂停。
 
 ## 已完成改动
 
@@ -93,6 +93,22 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 | `7a00bf5` | 第十七轮文档整合与更名 | 保留已有兼容标识，Node 856/856 |
 | `3e27bc3` | [连通性状态筛选](docs/parallel/reachability-filter.md) · `57c163f` | 五类计数覆盖全部连接，九列 CSV 包含匹配的未完成项 |
 | `54df241` | [终端搜索历史](docs/parallel/terminal-search-history.md) · `8357154` | 最近 20 条仅存内存，切换活动会话清空 |
+| `2bd49a9` | 第十八轮文档整合与快捷键测试 | 两份根文档及 `scripts/test-shortcuts.mjs` 已提交，全量 Node 为 890/890 |
+| `956bb68` | [广播命令历史](docs/parallel/broadcast-history.md) · `f40809f` | 整批至少一个目标入队后在内存保留原文，最近 20 条可回填，仍需确认 |
+| `1cb646f` | [远端容器健康档位筛选](docs/parallel/container-health.md) · `070f752` | 五档按状态说明计数，与运行状态和关键词取交集，七列 CSV 随列表 |
+| `0d934e7` | [指标采样缺口](docs/parallel/metric-gaps.md) · `f905c9e` | 在线和离线共用已加载趋势点，按不同时间点算缺口、最大间隔和覆盖率 |
+| `e510720` | [传输 ETA](docs/parallel/transfer-eta.md) · `d2f851e` | 按任务平滑速度，单项与整队分别估时，九列 CSV 保留原始 B/s |
+
+## 第十九轮记录与源码核对
+
+四个功能提交都基于 `54df241`，主线在 `2bd49a9` 之后依次合并。逐路比对了组件、纯函数、新增测试和并行记录，四组共 16 个文件与 `e510720` 一致，覆盖 `2bd49a9..e510720` 的全部差异。并行记录中的只读 Git 和提交失败描述的是当时的工作树，四项均已在主线。四项复用原有输入结果或快照，没有新增 IPC、远端查询、持久化、审计字段或 MCP 权限。
+
+| 功能 | 主线实现与关键边界 |
+| --- | --- |
+| [广播命令历史](README.md#广播命令历史) | `App.tsx` 在弹窗外调用 `useBroadcast`。`BroadcastPanel.tsx` 在 `dispatchBroadcast` 处理完所有目标后，将成功入队数传给 `broadcastHistory.ts` 的 `recordBroadcast`。关闭结果或切换活动标签都保留广播历史。终端搜索历史仍按活动会话隔离。 |
+| [容器健康](README.md#容器健康档位筛选) | `Containers.tsx` 用 `containerHealth.ts` 的 `containerHealthCounts` 统计完整快照的 `status`。`containerList` 先按 `group` 和关键词筛选，再经 `filterContainerHealth`、`sortContainers` 得到列表与 CSV 共用的 `matches`。状态排序取 `state`。本机 WSL/Docker 面板未变。 |
+| [指标缺口](README.md#指标采样缺口) | `Metrics.tsx` 的 `HistorySummary` 只把 `metricReport.rows` 的时间戳交给 `metricGaps.ts`。质量统计去重不改动原行、图表断线规则或两种导出。区间统计的使用率仍取全时段样本，汇总与 JSON 用已加载趋势点。 |
+| [传输 ETA](README.md#传输剩余时间与速度) | `Transfers.tsx` 的 `useTransfers` 仅在接纳最新响应时调用 `transferEta.ts` 的 `smoothTransferSpeeds`。单项取任务 ID 对应的速度，`queueEta` 取未筛选的 `rows`。排序和筛选不产生新速度样本，轮询、冲突处理和执行顺序未改。 |
 
 ## 第十八轮记录与源码核对
 
@@ -236,6 +252,27 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 - **历史汇总**　记录称汇总在导出工具下方，实际 `HistoryExport` 先渲染 `HistorySummary`，再渲染「区间统计」「导出 CSV」「导出汇总 JSON」。`loading` 为 `!history && !issue`。尚无当前时段快照且无查询错误时提示读取中，查询失败清空快照。刷新同一时段期间不会预先清掉原快照，原有有效汇总仍可导出。旧提示「使用率按全部采样统计」适用于区间统计，新增汇总和 JSON 只按已加载点计算。
 
 ## 已运行验证与真实结果
+
+### 第十九轮主线复验
+
+在 `master` 的 `e510720` 上使用 Node.js 22.14.0、npm 10.9.2、已有依赖和假数据离线执行。按[复验 shell](#本工作区复验-shell)限制并发，先跑四份新增脚本，再跑生产构建，两条命令均退出 0。
+
+| 新增脚本 | 本轮通过 | 已覆盖的边界 |
+| --- | ---: | --- |
+| `scripts/test-broadcast-history.mjs` | 11/11 | 空白、部分与全部失败、原文去重、20 条淘汰、1,024 码点与 4,096 字节、同预览不同原文、回填、清空、取消和编辑后确认 |
+| `scripts/test-container-health.mjs` | 14/14 | 五档解析、残缺与矛盾标记、三项交集、全量计数、排序、空态与清除、刷新、CSV 转义。2,048 行中匹配并逐行核对 1,024 行 ID |
+| `scripts/test-metric-gaps.mjs` | 13/13 | 空、单点、非法值、乱序与去重、偶数个间隔、2.5 倍边界、连续缺口、首末点、最长段、覆盖率上限、同毫秒 CSV 与汇总 JSON 不变 |
+| `scripts/test-transfer-eta.mjs` | 18/18 | 未知大小、空文件、99% 待提交、时长进位、超大字节数、并发溢出、停速恢复、重试、1,000 项队列、隐藏冲突与 CSV 原速度 |
+
+**Node 专项合计 56/56 通过**，失败、取消、跳过、待办均为 0。有类型剥离实验性提示。仅统计这次主线执行的四份脚本，不累加分支复验或上轮全量结果。
+
+**生产构建**　`npm run build` 通过 TypeScript 5.8.3 的 `tsc --noEmit`，Vite 6.4.6 转换 153 个模块。为保留工作区已有的 `dist/`，只在 Vite 子进程使用临时内存配置，复用项目配置并设 `build.write=false`。从内存产物统计到 6 个文件，共 1,053,775 字节。主 JS 含四个新增模块，542,366 字节，gzip 后 171,878 字节，压缩前仍超过 500 kB。未验证默认加载器写盘。
+
+**README 示例复算**　另用项目函数与假数据核对四组示例，不计入 56 项。广播 3 个目标成功入队 2 个，成功率 67%，只记一条原文，TXT 和 CSV 均不含命令。Web Production 演示快照中健康 1 个、无健康检查 4 个，叠加 `fleet:` 后两行按镜像降序与 CSV 一致，再选运行中剩 0 行。第 0、6、12、27 秒的四点无缺口、覆盖率 66.7%，末点延后 1 毫秒即有一处缺口。传输速度从 100 变为 300 B/s 时平滑值为 150 B/s，单项 6 秒、含等待冲突的整队 12 秒，CSV 仍为 300 B/s。
+
+**文档复核**　README 的 157 处本地链接、31 张表格和 HANDOFF 的 117 处本地链接、29 张表格均通过路径、锚点与列数检查。4 个 JSON 示例、2 条 JSONL 可解析，17 段 shell 通过 `bash -n`。四个合并提交的第二父提交与功能记录一致。构建前后 `dist/` 原有 6 个文件的 SHA-256 校验值一致，`git diff --check` 通过。
+
+**验收边界**　未运行全量 Node、浏览器回归、Rust 或 Tauri 检查。未验收原生桌面与 WebView、实际文件下载落盘、Windows 真机及打包安装。未连接真实主机或数据库，未验证 SSH、PTY、Docker、实际采样或 SFTP 传输。
 
 ### 第十八轮主线复验
 
@@ -513,7 +550,73 @@ qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vit
 
 ### 本工作区复验 shell
 
-在新 shell 的主线根目录执行，`$PWD` 为项目根。沿用项目内已有缓存、临时目录和已安装依赖。以下命令只跑第十八轮主线的生产构建和全量 Node 测试，不启动浏览器。
+在主线根目录的新 Bash 中执行，使用工作区已有依赖。第十九轮只跑下列四份脚本，不展开 `scripts/test-*.mjs`。
+
+```bash
+set -eo pipefail
+export PATH="$HOME/workspace/tools/node/bin:$PATH"
+export HOME="$PWD/.local/home" npm_config_cache="$PWD/.local/npm"
+export npm_config_userconfig=/dev/null npm_config_globalconfig="$PWD/.local/no-global-npmrc"
+export npm_config_offline=true npm_config_logs_max=0 npm_config_update_notifier=false
+export GOMAXPROCS=1 RAYON_NUM_THREADS=1 UV_THREADPOOL_SIZE=1 CARGO_BUILD_JOBS=1
+export NODE_OPTIONS="--v8-pool-size=1"
+node --experimental-strip-types --test --test-concurrency=1 --test-reporter=spec \
+  scripts/test-broadcast-history.mjs scripts/test-container-health.mjs \
+  scripts/test-metric-gaps.mjs scripts/test-transfer-eta.mjs
+```
+
+<details>
+<summary>第十九轮的 npm run build 复验命令（在同一 shell 执行，保留已有 dist/）</summary>
+
+本次通过 `NODE_OPTIONS` 仅为 Vite 构建子进程提供内存配置。外层 `native` 加载虚拟模块，内层 `runner` 读取原项目配置。设置 `build.write=false`，在 `generateBundle` 中统计大小并核对四个模块。未创建配置文件，未改构建脚本。常规 `npm run build` 默认会写入 `dist/`。
+
+```bash
+loader=$(base64 -w0 <<'JS'
+import {register} from 'node:module'
+import {isMainThread} from 'node:worker_threads'
+import {pathToFileURL} from 'node:url'
+if (isMainThread && process.argv[1]?.endsWith('/vite/bin/vite.js') && process.argv[2]==='build') {
+  const file = 'session40-memory.vite.mjs'
+  const vite = pathToFileURL('node_modules/vite/dist/node/index.js').href
+  const source = `
+    import { loadConfigFromFile } from '${vite}'
+    import { gzipSync } from 'node:zlib'
+    export default async env => {
+      const { config } = await loadConfigFromFile(env, 'vite.config.ts', process.cwd(), 'info', undefined, 'runner')
+      const report = {
+        name: 'memory-report', enforce: 'post',
+        generateBundle: { order: 'post', handler(_, bundle) {
+          let total = 0
+          for (const item of Object.values(bundle)) {
+            const data = Buffer.from(item.type === 'chunk' ? item.code : item.source)
+            total += data.length
+            console.log(item.fileName, data.length, 'bytes, gzip', gzipSync(data).length)
+            if (item.type === 'chunk') {
+              const modules = Object.keys(item.modules).filter(id => /\\/(broadcastHistory|containerHealth|metricGaps|transferEta)\\.ts$/.test(id))
+              if (modules.length) console.log('Round 19:', modules.map(id => id.split('/').pop()).join(', '))
+            }
+          }
+          console.log('In-memory bundle:', Object.keys(bundle).length, 'files,', total, 'bytes')
+        } }
+      }
+      return { ...config, build: { ...config.build, write: false }, plugins: [...(config.plugins || []), report] }
+    }
+  `
+  const url = s => 'data:text/javascript;base64,' + Buffer.from(s).toString('base64')
+  register(url(`export function resolve(id,ctx,next) {
+    return id.startsWith('${pathToFileURL(file).href}?') ? {url:'${url(source)}',shortCircuit:true} : next(id,ctx)
+  }`))
+  process.argv.push('--configLoader','native','--config',file)
+}
+JS
+)
+NODE_OPTIONS="$NODE_OPTIONS --import=data:text/javascript;base64,$loader" npm run build
+```
+
+</details>
+
+<details>
+<summary>第十八轮及更早的历史复验环境与全量命令（本轮未执行）</summary>
 
 ```bash
 export PATH="$HOME/workspace/tools/node/bin:$HOME/.cargo/bin:$PATH"
@@ -535,20 +638,17 @@ node --experimental-strip-types --test scripts/test-*.mjs
 )
 ```
 
+</details>
+
 **历史浏览器命令**　第十四轮在构建后单跑 `node scripts/check-services.mjs`。第十二轮在构建后、Node 测试前依次执行 `node .local/browser/check.mjs`、`node .local/browser/health-check.mjs`、`node .local/browser/jump-check.mjs`、`node .local/browser/metrics-check.mjs`。第十轮的三项 Chromium 复验使用 `node scripts/check-containers.mjs`、`node scripts/check-interfaces.mjs`、`node .local/browser/snippets-check.mjs`。这些检查依赖本地浏览器环境和 `dist/`，本轮均未执行。`.local/browser/` 脚本和 Puppeteer、Chromium 依赖未入库。
 
 ## 未完成与下一步第一条指令
 
-**提交状态**　恢复工作区写权限并完成实测后，按指定身份仅对三个文件尝试一次 `git commit --only`。Git 元数据仍只读，创建 `.git/index.lock` 失败，退出码 128。未重试，三个文件的改动保留在主线工作区，未暂存。
+**提交状态**　session40 按指定身份执行了一次 `git commit --only`，仅指定 `README.md` 和 `HANDOFF.md`。沙箱中的 Git 元数据只读，无法创建 `.git/index.lock`，退出码 128。未重试，两份文档保留在主线工作区，未暂存。
 
-**下一步第一条指令**　在主线根目录执行 `git status -sb`，再用 `git log -1 --oneline` 核对分支和最新提交。第十七轮文档已提交于 `7a00bf5`，第十八轮功能已合并至 `54df241`。如仍有整合差异，先核对 `git diff -- README.md HANDOFF.md scripts/test-shortcuts.mjs`，在 Git 元数据可写的环境只提交这三个文件，排除 `node_modules`、`.local/` 和 `dist/`。
+**下一步第一条指令**　在主线根目录执行 `git status -sb`，再用 `git log -1 --oneline` 核对最新提交。第十八轮整合已提交于 `2bd49a9`，第十九轮四项功能已合并至 `e510720`。本次文档范围仅为 `README.md` 和 `HANDOFF.md`，排除 `node_modules`、`.local/` 和 `dist/`。
 
-**第十九轮在研**　两路在独立 worktree 开发。不要进入其他 worktree，不改动下列面板及对应的辅助文件、测试和并行记录。待两路合入主线后再对照源码核对行为，复验构建和全量 Node，更新两份根文档。
-
-| 任务 | 功能 | 主要文件 |
-| --- | --- | --- |
-| `metric-gaps` | 指标采样缺口 | `src/Metrics.tsx` 等 |
-| `broadcast-history` | 广播历史 | `src/BroadcastPanel.tsx` 等 |
+**第十九轮待验**　按 [README 桌面验收清单](README.md#尚待桌面验收)在原生 WebView 用假数据检查窄窗、滚动、读屏、键盘和输入法。重点检查广播收起后回填与清空、健康下拉与刷新失败时的 CSV、缩减和重复时间点的质量提示、传输零匹配与读取失败时的 ETA。后续全量回归需单独安排，不能用本轮专项结果推算全量通过数。
 
 **Windows 打包**　GitHub Actions 打包 workflow 待用户手动添加。图标源文件 [src-tauri/icons/icon.png.b64](src-tauri/icons/icon.png.b64) 已纳入 Git。第十二轮曾在内存解码后与 PNG 逐字节比对一致。Windows 构建、安装和启动尚未验收。
 
@@ -570,11 +670,18 @@ node --experimental-strip-types --test scripts/test-*.mjs
 
 **前轮待验**　继续检查容器与接口的排序及失败提示、仅 UP 与多地址导出、片段收藏跨重启和存储异常、队列冲突、快捷键帮助、SFTP 排序与清单、分屏标题与键盘调节、七处快照提示在隐藏和休眠后的恢复。侧栏、表单、历史导出和终端统计等见 [README 尚待桌面验收](README.md#尚待桌面验收)。早期连通性记录提到显示「清除筛选」时侧栏在 750×520、320×520 下分别有 14、56 像素的垂直溢出，重排后的原生布局仍待复核。
 
-**待授权验收**　仅另获明确授权后，在隔离主机核实直连和多级跳板、真实 PTY 的回溯与输入隔离、窗口调整时的行列、多标签采样、趋势缩减和告警恢复、SFTP 目录与传输，以及其他远端巡检和转发功能。外部 AI 客户端、打包和安装也未验收。
+**待授权验收**　仅另获明确授权后，在隔离主机核实直连和多级跳板、真实 PTY 的回溯与输入隔离、窗口调整时的行列、多标签采样、趋势缩减和告警恢复、SFTP 目录与传输，以及其他远端巡检和转发功能。真实数据库、外部 AI 客户端、打包和安装也未验收。
 
 ## 关键约束与已排雷结论
 
-- **工作范围**　只在本项目主线操作，不触碰其他 worktree。遵守根目录 `AGENTS.md`，不读凭据或配置目录，不把真实密钥写入代码、日志、文档或测试。只用假数据和项目内临时目录，不连真实主机或数据库，不安装系统包。本轮仅改 `README.md`、`HANDOFF.md`、`scripts/test-shortcuts.mjs`，未改 `style.css`、`themes.css`、第十九轮两路文件、其他源码或检查脚本。共享机器只跑授权范围内的验证。
+- **工作范围**　只在本项目主线操作，不触碰其他 worktree。遵守根目录 `AGENTS.md`，不读凭据或配置目录，不把真实密钥写入代码、日志、文档或测试。只用假数据和项目内临时目录，不连真实主机或数据库，不安装系统包。本轮仅改 `README.md`、`HANDOFF.md`，未改源码、测试、脚本、`style.css` 或 `themes.css`。共享机器只跑授权范围内的验证。
+
+### 第十九轮功能口径
+
+- **广播历史**　按命令原文精确去重并置顶，最多 20 条。合法单行可发至 4,096 个 UTF-8 字节，超过 1,024 个 Unicode 码点则整条跳过历史。预览超过 32 码点时保留前 23、后 8 个码点，按序号回填完整原文。回填和清空保留目标、筛选及回车开关，清空还保留草稿。全部失败、取消和未确认均不记录。刷新或卸载清空，历史不含目标、附加回车或结果，不写存储、审计或报告。
+- **健康筛选**　只认 `Up` 说明末尾括号内的完整标记，忽略大小写与多余空白，允许 `health:`。健康、不健康、启动中互斥。已识别状态但没显示标记归「无健康检查」，无法推断实际配置。未知、残缺或矛盾归「未知」。两套计数均取完整快照。选「健康不限」保留其余条件，空态「清除筛选」重置三项、聚焦搜索并保留排序。
+- **采样缺口**　时间戳限 0 至 8,640,000,000,000,000 的安全整数，含两端。按毫秒去重升序，偶数个间隔取中间两值的平均数。严格超过中位间隔 2.5 倍才计一处，最长连续段按点计。期望点数为 `max(实际点数, round(首末跨度 / 中位间隔) + 1)`，覆盖率为实际点数除以期望点数。空、单点的最长段为 0、1，间隔、期望点数和覆盖率不可估算。缩减也可形成缺口。
+- **传输 ETA**　首次取正速度，之后每个任务用 75% 旧平滑值和 25% 新原始值。零速、异常或结束即移除，重试按新 ID 计速。总速通常合计活动任务的平滑值，原始速度之和与快照总速不符，或平滑速度之和溢出时，回退到有效的快照总速。整队累加等待和传输中任务的剩余字节，含隐藏冲突，逐项最低 0，用 `BigInt` 求和后除以队列速度，最后向上取整到秒。任一待传项大小未知、总速不可用或快照读取失败时整队显示「—」，没有待传项时隐藏。单项已传完可为 0 秒，提交和人工等待耗时不在估算内。
 
 ### 第十七轮筛选口径
 
@@ -762,7 +869,7 @@ env LC_ALL=C ss -H -O -l -n -t -u -p && printf 'HARBOR_PORTS_END\n'
 
 - Docker 查询固定为 README 的 `docker --host=unix:///var/run/docker.sock ps --all --format` 模板加成功结束标记。要求远端已安装支持对应字段和 `json` 函数的 Docker CLI，当前账号已有 Docker 权限或等价只读访问。固定远端本机套接字，避免 Docker 上下文另连其他主机。只提供其他路径的 rootless 或自定义套接字不支持。不要拼接参数、读取启动命令或标签、提权、回退 shell、自动重试或新增容器操作。
 - 退出码必须为零，末行必须是完整的 `HARBOR_DOCKER_END` 和 LF。只有标记才表示合法零容器。合并标准输出、错误及标记最多 512 KiB、2,048 个容器。短 ID 固定 12 位小写十六进制，名称、镜像、状态说明、创建时间和端口摘要分别限 255、512、256、64、2,048 个 UTF-8 字节。每行只收七个具名字段，拒绝数组、重复 ID 和字段、未知字段、非法时刻、非法 UTF-8、控制字符和双向文本控制符。任何坏行整批失败。
-- 按 `State` 归类。`running` 为运行中，`exited` 为已停止，`created`、`paused`、`restarting`、`removing`、`dead` 为其他。健康检查仅显示在状态说明中。完整快照的四组计数各自除以总数并四舍五入到整数，空快照全为零，三组占比合计允许为 99%、100% 或 101%。默认排序为运行中优先，再按名称忽略大小写升序，短 ID 升序打破平局。搜索仅匹配名称、镜像和短 ID，计数始终基于完整快照。CSV 只导出当前匹配行的短 ID、名称、镜像、状态、状态说明、创建时间和端口摘要。
+- 按 `State` 归类。`running` 为运行中，`exited` 为已停止，`created`、`paused`、`restarting`、`removing`、`dead` 为其他。从状态说明单独识别健康档位，健康筛选不改变运行状态分组。完整快照的四组计数各自除以总数并四舍五入到整数，空快照全为零，三组占比合计允许为 99%、100% 或 101%。默认排序为运行中优先，再按名称忽略大小写升序，短 ID 升序打破平局。搜索仅匹配名称、镜像和短 ID，计数始终基于完整快照。CSV 只导出当前匹配行的短 ID、名称、镜像、状态、状态说明、创建时间和端口摘要。
 - 审计类别 `containers`、动作 `listContainers`，只记录「读取 Docker 容器状态」、已识别连接名和 ID、成败与通用元数据。MCP 保持四工具，精确白名单拒绝固定命令。容器数据与筛选只在各会话内存中，用户主动下载的 CSV 含容器名称、镜像和端口信息。共用连接锁等待约 3 秒，SSH 单次阻塞调用 15 秒。视图首次可见时查询一次，之后手动刷新。断开销毁，失败保留上次成功列表和时间。
 
 - 同一会话 ID 始终作为同一个父节点下 `TerminalPane` 的 React key。不能按左右位置重排或重复挂载终端。隐藏标签仍有布局，窗格的可见性与活动状态分开。应用设置、分屏、弹窗、搜索、右栏视图都不要加入创建终端的 effect 依赖。普通输入用活动状态和弹窗状态把关，用户明确确认的广播仍可写入选中的后台会话。
@@ -782,7 +889,7 @@ env LC_ALL=C ps -e -ww -o pid=PID -o ppid=PPID -o user:64=USER -o pcpu=CPU -o pm
 
 - 广播选择只按本次会话 ID，当前标签没有特殊权限。确认前断开要剔除，核对中断开要回到编辑。确认后按原名单逐个尝试，已关闭的会话仍在结果中记为失败，不能用同一连接的新会话替换。发送锁和进度位于面板外，收起不会中止或重新提交。
 - 单次广播正文最多 4096 个 UTF-8 字节，保留首尾空格。禁止空白、换行、控制字符、双向文本控制符。单行框可能先改写换行，须同时检查原始粘贴和原生 `beforeinput` 数据，不能只检查 `onChange`。片段只填入面板，不带 `snippetName`。普通终端和顶栏片段的语义保持原样。
-- `terminal_input` 中省略 `broadcastEnter` 表示普通输入或原有片段，广播须显式传布尔值。仅 `true` 允许且要求正文后附一个 `\r`，以单笔队列项提交。成功仅表示输入已入队。命令会进入目标终端当前光标处，远端 shell 可能自行记录历史。客户端不保存广播命令，不显示原始 IPC 拒绝内容，不新增 MCP 入口。
+- `terminal_input` 中省略 `broadcastEnter` 表示普通输入或原有片段，广播须显式传布尔值。仅 `true` 允许且要求正文后附一个 `\r`，以单笔队列项提交。成功仅表示输入已入队。命令会进入目标终端当前光标处，远端 shell 可能自行记录历史。客户端仅在内存中保留符合条件的[广播命令历史](README.md#广播命令历史)，不显示原始 IPC 拒绝内容，不新增 MCP 入口。
 - 广播结束后桌面端 `audit_broadcast` 只接收前端逐项报告的连接 ID 与成功布尔值，按批统计，在本机存储中匹配连接名与 ID。未识别的目标只计数，不抄写传入字符串。日志仍为尽力写入，若退出发生在批次结束前可能没有记录。审计失败不重发。
 
 - 服务查询固定为 `env LC_ALL=C SYSTEMD_COLORS=0 systemctl list-units --type=service --all --output=json --full --no-pager --no-ask-password`，仅查系统管理器当前加载的服务单元。不要把它加入通用命令白名单，不拼接名称或参数，不回退到交互 shell。要求远端支持该命令的 JSON 输出。错误流和标准输出共用 256 KiB 限制，成功时混入警告导致 JSON 非法也会整批报错。

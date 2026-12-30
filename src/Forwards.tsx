@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { address, requirePins, routeFor, type Backend, type ForwardRule, type ForwardStatus, type Profile } from './api'
 import { Login, Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 import { endpoint, forwarding, forwardNames, listenAddr, loopbackHosts, validateForward } from './forward'
-import { allForwards, filterForwards, forwardFileName, forwardJson, type ForwardFilters } from './forwardList'
-import { nextForwardSort, sortForwards, type ForwardSort } from './forwardSort'
+import { forwardFileName, forwardJson, type ForwardFilters } from './forwardList'
+import { nextForwardSort, type ForwardSort } from './forwardSort'
+import { allForwardFilters, filterForwardHealth, forwardHealth, forwardRiskLabels, type ForwardRiskFilter } from './forwardHealth'
 
 const sortColumns = [
   {column:'name',label:'名称',hint:'按规则原名比较，区分大小写'},
@@ -41,11 +42,17 @@ type Action =
   | { kind:'edit' | 'delete'; rule:ForwardRule }
   | { kind:'login'; rule:ForwardRule; profiles:Profile[] }
 
-const typeLabel = (r:ForwardRule) => r.type === 'dynamic' ? '动态转发 SOCKS5' : forwardNames[r.type]
+const typeLabel = (r:ForwardRule) => r.type === 'dynamic' ? '动态转发 SOCKS5'
+  : r.type==='local' || r.type==='remote' ? forwardNames[r.type] : '未知类型'
+const ruleName = (r:ForwardRule) => typeof r.name==='string' && r.name.trim() ? r.name : '未命名规则'
+function displayEndpoint(host:string,port:number) {
+  if (typeof host!=='string' || !host.trim() || !Number.isFinite(port)) return '—'
+  return endpoint(host,port)
+}
 function mapping(r:ForwardRule) {
-  const local = endpoint(r.localHost,r.localPort)
-  if (r.type === 'remote') return '服务器 ' + listenAddr(r) + ' → 本机 ' + local
-  return r.type === 'dynamic' ? local : local + ' → ' + endpoint(r.targetHost,r.targetPort)
+  const local = displayEndpoint(r.localHost,r.localPort)
+  if (r.type === 'remote') return '服务器 ' + (Number.isFinite(r.remotePort) ? listenAddr(r) : '—') + ' → 本机 ' + local
+  return r.type === 'local' ? local + ' → ' + displayEndpoint(r.targetHost,r.targetPort) : local
 }
 
 function downloadForwards(rules:readonly ForwardRule[]) {
@@ -85,7 +92,7 @@ export function Forwards({ api, profile, index, runtime, close }: {
   const [error,warn] = useState('')
   const [action,setAction] = useState<Action>()
   const [busy,setBusy] = useState(false)
-  const [filters,setFilters] = useState(allForwards)
+  const [filters,setFilters] = useState(allForwardFilters)
   const [sort,setSort] = useState<ForwardSort>(null)
   const [exportError,setExportError] = useState('')
   const list = useRef<HTMLDivElement>(null)
@@ -102,10 +109,9 @@ export function Forwards({ api, profile, index, runtime, close }: {
   },[api,refresh])
   useEffect(()=>{ void load() },[load])
 
-  const visible = new Map(rules?.filter(r=>r.profileId===profile.id).map(r=>[r.id,r]))
-  for (const s of statuses.values()) {
-    if (forwarding(s) && s.rule.profileId===profile.id) visible.set(s.rule.id,s.rule)
-  }
+  const health = useMemo(()=>forwardHealth(rules,statuses,profile.id),[rules,statuses,profile.id])
+  const snapshot = runtime.error ? undefined : statuses
+  const matches = useMemo(()=>filterForwardHealth(health,snapshot,filters,sort),[health,snapshot,filters,sort])
   function change(next?:Action) {
     if (busy) return
     warn(''); setAction(next)
@@ -210,7 +216,7 @@ export function Forwards({ api, profile, index, runtime, close }: {
   if (action?.kind === 'delete') {
     const {rule} = action
     return <Modal title="删除转发规则" close={back}>
-      <p>确定删除{typeLabel(rule)}规则「{rule.name}」？此操作无法撤销。</p><code>{mapping(rule)}</code>
+      <p>确定删除{typeLabel(rule)}规则「{ruleName(rule)}」？此操作无法撤销。</p><code>{mapping(rule)}</code>
       {error && <div role="alert" className="warning">{error}</div>}
       <footer><button disabled={busy} onClick={back}>取消</button>
         <button className="remove" disabled={busy} onClick={()=>void perform(async()=>{
@@ -219,10 +225,8 @@ export function Forwards({ api, profile, index, runtime, close }: {
         })}>确认删除</button></footer>
     </Modal>
   }
-  const {query,type,phase} = filters
-  const snapshot = runtime.error ? undefined : statuses
-  const filtered = filterForwards([...visible.values()],snapshot,filters)
-  const matches = sortForwards(filtered,snapshot,sort)
+  const {query,type,phase,risk} = filters
+  const {counts} = health
   function download() {
     if (!matches.length) return
     setExportError('')
@@ -240,11 +244,11 @@ export function Forwards({ api, profile, index, runtime, close }: {
     <p>{api.preview ? '演示模式 · 仅模拟启停，不会监听端口或连接主机。' :
       '独立 SSH 连接 · 关闭面板或断开终端后转发仍运行。停止转发将断开所有活动连接。'}</p>
     <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',gap:8,margin:0}}>
-      <div className="search" style={{flexBasis:220}}><Icon name="search"/>
+      <div className="search" style={{flexBasis:174}}><Icon name="search"/>
         <input type="search" aria-label="搜索转发规则" placeholder="搜索规则名、地址或端口"
           autoComplete="off" spellCheck={false} value={query} onChange={e=>setFilters({...filters,query:e.target.value})}/>
       </div>
-      <div className="snippet-tools" style={{flex:'1 1 240px',flexWrap:'wrap',gap:8}}>
+      <div className="snippet-tools" style={{flex:'1 1 350px',minWidth:0,flexWrap:'wrap',gap:8}}>
         <select aria-label="筛选转发类型" style={{flexGrow:1}} value={type}
           onChange={e=>setFilters({...filters,type:e.target.value as ForwardFilters['type']})}>
           <option value="all">全部类型</option>
@@ -260,10 +264,20 @@ export function Forwards({ api, profile, index, runtime, close }: {
           <option value="starting">启动中</option>
           <option value="error">出错</option>
         </select>
+        <select aria-label="筛选转发风险" style={{flexGrow:1,width:100}} value={risk}
+          onChange={e=>setFilters({...filters,risk:e.target.value as ForwardRiskFilter})}>
+          {Object.entries(forwardRiskLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select>
       </div>
     </div>
+    <small role="status" style={{display:'flex',flexWrap:'wrap',gap:'2px 12px',marginTop:8}}
+      title="按当前连接的完整规则统计，仅检查配置，不代表实际监听范围或目标可达性">
+      <span>显示 {matches.length} / 共 {counts.all} 条</span>
+      <strong>全部规则风险</strong>
+      <span>冲突 {counts.conflict}</span><span>异常 {counts.invalid}</span>
+      <span>需注意 {counts.attention}</span><span>仅回环 {counts.loopback}</span>
+    </small>
     <div className="process-tools" style={{marginInline:0}}>
-      <small role="status">显示 {matches.length} / 共 {visible.size} 条</small>
       <div role="group" aria-label="转发规则排序" style={{flexWrap:'wrap',maxWidth:'100%'}}>
         <small>排序</small>
         <button type="button" aria-pressed={!sort} disabled={!matches.length} title="恢复规则原顺序"
@@ -278,32 +292,39 @@ export function Forwards({ api, profile, index, runtime, close }: {
         })}
       </div>
       <div style={{flexWrap:'wrap'}}>
-        {(query || type!=='all' || phase!=='all') && <button onClick={()=>setFilters(allForwards)}>清除筛选</button>}
+        {(query || type!=='all' || phase!=='all' || risk!=='all') &&
+          <button onClick={()=>setFilters(allForwardFilters)}>清除筛选</button>}
         <button disabled={!matches.length} onClick={download} title="按列表顺序导出当前筛选结果，明文包含规则名、地址和端口，请妥善保管">
           <Icon name="download"/>导出 JSON</button>
       </div>
     </div>
     {(loadError || runtime.error || error) && <div className="warning" role="alert">{loadError || runtime.error || error}</div>}
     {exportError && <div className="warning" role="alert">{exportError}</div>}
-    {!visible.size && !rules && !loadError && <div className="hint">正在读取转发规则…</div>}
-    {!visible.size && rules && <div className="hint">暂无转发规则，点击「新增规则」选择转发类型和端口。</div>}
-    {visible.size>0 && !matches.length && <div className="hint">{runtime.error && phase!=='all'
+    {!counts.all && !rules && !loadError && <div className="hint">正在读取转发规则…</div>}
+    {!counts.all && rules && <div className="hint">暂无转发规则，点击「新增规则」选择转发类型和端口。</div>}
+    {counts.all>0 && !matches.length && <div className="hint">{runtime.error && phase!=='all'
       ? '状态暂不可用，请清除状态筛选或稍后再试。' : '没有符合筛选条件的转发规则。'}</div>}
     <div className="forward-list" ref={list} style={{minHeight:matches.length ? 80 : 0}}>
       {matches.map(rule=>{
+        const {level,reason} = health.byId.get(rule.id)!
+        const name = ruleName(rule)
+        const color = level==='loopback' ? 'success' : level==='attention' ? 'forward-opening' : 'forward-error'
         const status = statuses.get(rule.id)
         const active = forwarding(status)
         const disabled = busy || !rules || active || !!runtime.error
         return <div className="forward-row" key={rule.id}>
-          <div><strong>{rule.name}</strong> <span className="tag">{typeLabel(rule)}</span><code>{mapping(rule)}</code>
+          <div><strong>{name}</strong> <span className="tag">{typeLabel(rule)}</span>
+            <span className={'tag '+color}>{forwardRiskLabels[level]}</span>
+            <code>{mapping(rule)}</code>
+            {reason && <small className={color}>{reason}</small>}
             {rule.type === 'remote' && <small>仅请求服务器回环监听，服务器上的其他进程也可访问本机服务。</small>}
             <div role="status">{!runtime.error ? <Status status={status}/> : <small>状态暂不可用</small>}</div>
           </div>
           <button className={active ? 'remove' : 'forward-start'} disabled={busy || (!active && disabled)}
             onClick={()=>active ? void perform(()=>api.invoke('stop_forward',{id:rule.id})) : login(rule)}>
             {active ? '停止' : '启动'}</button>
-          <Button icon="edit" label={'编辑规则 '+rule.name} disabled={disabled} onClick={()=>change({kind:'edit',rule})}/>
-          <Button icon="trash" label={'删除规则 '+rule.name} disabled={disabled} danger onClick={()=>change({kind:'delete',rule})}/>
+          <Button icon="edit" label={'编辑规则 '+name} disabled={disabled} onClick={()=>change({kind:'edit',rule})}/>
+          <Button icon="trash" label={'删除规则 '+name} disabled={disabled} danger onClick={()=>change({kind:'delete',rule})}/>
         </div>
       })}
     </div>

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { bytes, metricNames, metrics, percentages, uptime, type Backend, type Hours, type Metric,
   type Profile, type Reading, type Series, type Thresholds, type Trend } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 import { historyStatsFileName, serializeHistoryStats, summarizeHistory,
   type HistoryStats } from './historyStats'
+import { metricEpisodes, type MetricEpisode } from './metricEpisodes'
 import { metricGaps, type MetricGaps } from './metricGaps'
 import { formatStatistic, metricReport, metricsCsv } from './metricsExport'
 import { serializeThresholds, thresholdFileName, thresholdSummary, validThresholdPercent } from './thresholdSummary'
@@ -99,6 +100,8 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
   const [loaded,setHistory] = useState<History>()
   const history = loaded?.hours===hours ? loaded : undefined
   const trend = history?.trend
+  const rows = history?.report.rows
+  const gaps = useMemo(()=>metricGaps(rows?.map(row=>row.timestamp) ?? []),[rows])
   const [issue,problem] = useState('')
   const [tick,reload] = useState(0)
   const [dialog,show] = useState<'clear'|'limits'>()
@@ -147,7 +150,8 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
       <summary><Icon name="down" size={14}/>历史汇总与导出
         <span className="grow"/>{trend && <span>{trend.count.toLocaleString('zh-CN')} 条采样</span>}
       </summary>
-      <HistoryExport history={history} loading={!history && !issue}/>
+      <HistoryExport history={history} loading={!history && !issue} gaps={gaps}/>
+      {history && <HistoryEpisodes api={api} report={history.report} gaps={gaps} openLimits={()=>show('limits')}/>}
       <div className="history-tools">
         <span>本地历史</span>
         <button className="danger" onClick={()=>{warn('');show('clear')}}><Icon name="trash" size={13}/>清空重建</button>
@@ -205,7 +209,7 @@ function downloadBlob(blob:Blob,filename:string) {
   }
 }
 
-function HistoryExport({history,loading}:{history?:History;loading:boolean}) {
+function HistoryExport({history,loading,gaps}:{history?:History;loading:boolean;gaps:MetricGaps}) {
   const [expanded,toggle] = useState(false)
   const [failed,fail] = useState<Hours>()
   const [summaryFailed,failSummary] = useState<Hours>()
@@ -237,7 +241,7 @@ function HistoryExport({history,loading}:{history?:History;loading:boolean}) {
     } catch { failSummary(history.hours) }
   }
   return <>
-    {summary && report && <HistorySummary summary={summary} rows={report.rows}/>}
+    {summary && <HistorySummary summary={summary} gaps={gaps}/>}
     {!history && <div className="hint history-summary-status">{unavailableText}</div>}
     <div className="process-tools">
       <button type="button" disabled={!available} aria-expanded={expanded && available}
@@ -294,8 +298,7 @@ function HistoryQuality({gaps}:{gaps:MetricGaps}) {
   </div>
 }
 
-function HistorySummary({summary,rows}:{summary:HistoryStats;rows:History['report']['rows']}) {
-  const gaps = useMemo(()=>metricGaps(rows.map(row=>row.timestamp)),[rows])
+function HistorySummary({summary,gaps}:{summary:HistoryStats;gaps:MetricGaps}) {
   const source = summary.reduced
     ? `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个缩减后趋势点，原始采样数 ${summary.sampleCount.toLocaleString('zh-CN')} 条。缩减也可能造成趋势点缺口。`
     : `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个趋势点（全量采样）。`
@@ -317,6 +320,69 @@ function HistorySummary({summary,rows}:{summary:HistoryStats;rows:History['repor
       })}
       <div className="disk-summary"><span>汇总 JSON 不含连接名、主机地址或逐点数据。</span></div>
     </> : <div className="hint">所选时段暂无有效使用率趋势点，无法导出汇总 JSON</div>}
+  </section>
+}
+
+// Thresholds are global to a backend. Share only confirmed dialog reads and
+// writes across live and offline panels, without polling or publishing drafts.
+const thresholdSnapshots = new WeakMap<Backend,Thresholds>()
+const thresholdListeners = new Set<()=>void>()
+function subscribeThresholds(notify:()=>void) {
+  thresholdListeners.add(notify)
+  return ()=>{thresholdListeners.delete(notify)}
+}
+function publishThresholds(api:Backend,settings?:Thresholds) {
+  if (settings) thresholdSnapshots.set(api,settings)
+  else thresholdSnapshots.delete(api)
+  for (const notify of thresholdListeners) notify()
+}
+
+function LongestEpisode({metric,percent,episode}:{metric:Metric;percent:number;episode:MetricEpisode}) {
+  const {start,end,peak,peakAt,sampleCount} = episode
+  const rounded = formatStatistic(peak)
+  // A small excess can otherwise appear equal to the threshold.
+  const displayed = Number(rounded)===percent ? peak : rounded
+  const time = (ms:number)=><time dateTime={new Date(ms).toISOString()}>{fullTime(ms)}</time>
+  return <details className="history-details">
+    <summary aria-label={metricNames[metric]+' 最长时段 · '+sampleCount+' 点'}>
+      <Icon name="down" size={14}/>最长时段 · {sampleCount} 点
+    </summary>
+    <div className="used">开始{time(start)}</div>
+    <div className="used">结束{time(end)}</div>
+    <div className="used">段内峰值 <b title={peak+'%'}>{displayed}%</b>{time(peakAt)}</div>
+  </details>
+}
+
+function HistoryEpisodes({api,report,gaps,openLimits}:{
+  api:Backend; report:History['report']; gaps:MetricGaps; openLimits:()=>void
+}) {
+  const snapshot = ()=>thresholdSnapshots.get(api)
+  const limits = useSyncExternalStore(subscribeThresholds,snapshot,snapshot)
+  const {rows,reduced} = report
+  const summaries = useMemo(()=>limits && metricEpisodes(rows,limits,gaps),[rows,limits,gaps])
+  return <section className="metric history-summary" aria-label="超限时段">
+    <div className="process-tools">
+      <h3>超限时段</h3>
+      <button type="button" onClick={openLimits}>查看阈值</button>
+    </div>
+    {!rows.length ? <div className="used">暂无趋势点，无法分析超限时段</div> :
+      !summaries ? <div className="used">请先打开告警阈值，读取后即可关闭，无需保存。</div> :
+      !summaries.length ? <div className="used">暂无启用的指标</div> : <>
+        <div className="used">按最近读取或保存的阈值和{reduced?'缩减后':''}趋势点估算。缺项或缺口断段，单点计 0 秒。</div>
+        {summaries.map(({metric,percent,validCount,episodes,totalDurationMs,longest})=>
+          <div key={metric} className={'metric '+metric}>
+            <div className="used"><b>{metricNames[metric]} &gt; {percent}%</b>
+              <span>{!validCount?'暂无有效趋势点':!longest?'无超限':episodes.length+' 段超限'}</span>
+            </div>
+            {longest && <>
+              <div className="trend-stats">
+                <span>总时长<b title={totalDurationMs+' 毫秒'}>{intervalLabel(totalDurationMs)}</b></span>
+                <span>最长时段<b title={longest.durationMs+' 毫秒'}>{intervalLabel(longest.durationMs)}</b></span>
+              </div>
+              <LongestEpisode metric={metric} percent={percent} episode={longest}/>
+            </>}
+          </div>)}
+      </>}
   </section>
 }
 
@@ -405,7 +471,13 @@ function LimitDialog({api,close}:{api:Backend;close:()=>void}) {
   const summary = settings && thresholdSummary(settings)
   const blocked = !summary || summary.invalid.length>0 || busy
   useEffect(()=>{
-    api.invoke('metric_thresholds',undefined).then(set).catch(e=>warn(String(e)))
+    let cancelled = false
+    api.invoke('metric_thresholds',undefined).then(value=>{
+      if (!cancelled) {set(value); publishThresholds(api,value)}
+    }).catch(e=>{
+      if (!cancelled) {warn(String(e)); publishThresholds(api)}
+    })
+    return ()=>{cancelled=true}
   },[api])
   function download() {
     if (!settings || blocked) return
@@ -419,14 +491,18 @@ function LimitDialog({api,close}:{api:Backend;close:()=>void}) {
   async function save() {
     if (!settings || blocked) return
     wait(true)
-    try {await api.invoke('save_metric_thresholds',{thresholds:settings}); close()}
-    catch (e) {warn(String(e));wait(false)}
+    try {
+      await api.invoke('save_metric_thresholds',{thresholds:settings})
+      publishThresholds(api,settings)
+      close()
+    } catch (e) {warn(String(e));wait(false)}
   }
   async function restore() {
     wait(true)
     try {
       await api.invoke('reset_metric_thresholds',undefined)
-      set(await api.invoke('metric_thresholds',undefined)); warn(''); ask(false)
+      const value = await api.invoke('metric_thresholds',undefined)
+      set(value); publishThresholds(api,value); warn(''); ask(false)
     } catch (e) {warn(String(e))}
     finally {wait(false)}
   }

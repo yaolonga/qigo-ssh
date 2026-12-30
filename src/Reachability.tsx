@@ -7,6 +7,9 @@ import { reachabilityAddress, reachabilityFileName, type Check } from './reachab
 import {
   filterReachabilityRows, reachabilityView, reachabilityViewCsv, statusFilters, statusLabels, type StatusFilter,
 } from './reachabilityFilter'
+import {
+  bandFilters, filterReachabilityBands, reachabilityBand, reachabilityBandSummary, type BandFilter, type LatencyResult,
+} from './reachabilityBands'
 import { nextSort, reachabilityColumns, type ReachabilityColumn, type ReachabilitySort } from './reachabilitySort'
 
 export function useReachability(api:Backend, index:Map<string,Profile>) {
@@ -115,16 +118,27 @@ const colors = {
   unchecked:'var(--sub)',queued:'var(--sub)',running:'var(--blue)',
 }
 
+function resultLabel(row:LatencyResult) {
+  const label = statusLabels[row.status]
+  const band = reachabilityBand(row)
+  if (band==='unchecked' || row.status==='unknown') return label
+  if (band==='unknown') return label+' · 延迟未知'
+  return label+' · '+row.latencyMs+' ms'+(band==='unreachable' ? '' : ' · '+bandFilters[band].label)
+}
+
 function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [query,search] = useState('')
   const [filter,select] = useState<StatusFilter>('all')
+  const [band,setBand] = useState<BandFilter>('all')
   const [sort,setSort] = useState<ReachabilitySort>(null)
   const [downloadFailed,failDownload] = useState(false)
   const {rows,summary,progress} = useMemo(()=>reachabilityView(index,checks),[index,checks])
-  const {matches,counts} = useMemo(()=>filterReachabilityRows(rows,filter,query,sort),[rows,filter,query,sort])
+  const bands = useMemo(()=>reachabilityBandSummary(rows),[rows])
+  const {matches:filtered,counts} = useMemo(()=>filterReachabilityRows(rows,filter,query,sort),[rows,filter,query,sort])
+  const matches = useMemo(()=>filterReachabilityBands(filtered,band),[filtered,band])
   useLayoutEffect(()=>{
     const panel = dialog.current!
     panel.showModal()
@@ -134,7 +148,7 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
   useLayoutEffect(()=>{
     list.current?.scrollTo(0,0)
     failDownload(false)
-  },[filter,query,sort])
+  },[filter,band,query,sort])
 
   function download() {
     if (!matches.length) return
@@ -164,7 +178,7 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
     </div>
     <div className="snippet-tools">
       <div className="container-counts" role="group" aria-label="按检测状态筛选"
-        style={{display:'flex',flex:'1 1 100%',flexWrap:'wrap',padding:'0 0 5px',gap:6}}>
+        style={{display:'flex',flex:'1 1 100%',flexWrap:'wrap',padding:0,gap:6}}>
         {filters.map(key=><button type="button" key={key} aria-pressed={filter===key} onClick={()=>select(key)}
           style={{flex:'1 1 100px',fontSize:12}}>
           <b style={{color:colors[key]}}>{counts[key]}</b>
@@ -172,12 +186,22 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
           {key!=='all' && key!=='unchecked' && ' · '+summary[key].percent+'%'}
         </button>)}
       </div>
+      <div className="container-counts" role="group" aria-label="按延迟分档筛选"
+        style={{display:'flex',flex:'1 1 100%',flexWrap:'wrap',padding:0,gap:4}}>
+        {bands.map(({key,label,hint,count,percent})=><button type="button" key={key} title={hint}
+          aria-pressed={band===key} aria-label={`${label}，${count} 个连接，占 ${percent}%。${hint}`}
+          onClick={()=>setBand(key)}
+          style={{flex:'1 1 76px',fontSize:12,lineHeight:1.4,whiteSpace:'normal',overflowWrap:'anywhere'}}>
+          {label}
+          <span style={{display:'block',font:'12px/1.4 var(--mono)'}}><strong>{count}</strong> {percent}%</span>
+        </button>)}
+      </div>
       <label className="search"><Icon name="search" size={15}/>
         <input ref={input} type="search" aria-label="搜索连通性结果" placeholder="搜索连接名、地址、端口、入口或错误"
           autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
       </label>
-      {(query || filter!=='all') && <button type="button" className="reset-filters"
-        onClick={()=>{search('');select('all');input.current?.focus()}}>
+      {(query || filter!=='all' || band!=='all') && <button type="button" className="reset-filters"
+        onClick={()=>{search('');select('all');setBand('all');input.current?.focus()}}>
         清除筛选
       </button>}
       <div className="process-tools" role="group" aria-label="连通性排序" style={{fontSize:12,lineHeight:1.5,flexWrap:'nowrap'}}>
@@ -199,7 +223,7 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
     </div>
     <div className="container-summary" style={{marginInline:0}}>
       <span role="status">显示 {matches.length} / {counts.all} 个连接</span>
-      <span>未检测含等待和检测中。占比按全部已完成的检测计算，检测失败记为未知。</span>
+      <span>未检测含等待和检测中。状态占比按已完成数，延迟分档占比按全部连接。</span>
     </div>
     {downloadFailed && <div className="warning" role="alert">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
     <ul className="container-list" aria-label="连通性结果" tabIndex={0} ref={list}>
@@ -209,8 +233,7 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
       {matches.map(row=><li className="container-row" key={row.id}>
         <div style={{flexWrap:'wrap'}}>
           <strong><bdi>{row.name}</bdi></strong>
-          <span style={{color:colors[row.status]}}>{statusLabels[row.status]}
-            {row.latencyMs!=null && ' · '+row.latencyMs+' ms'}</span>
+          <span style={{color:colors[row.status]}}>{resultLabel(row)}</span>
         </div>
         <div style={{flexWrap:'wrap',color:'var(--detail)',fontSize:12}}>
           <bdi>{reachabilityAddress(row)}</bdi>
