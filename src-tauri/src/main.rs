@@ -592,6 +592,171 @@ async fn list_containers(app: AppHandle, session_id: String) -> Result<Vec<Conta
     list_snapshot(app, session_id, Action::ListContainers, |remote| remote.list_containers()).await
 }
 
+// Local-only operations. No AppState, SSH session, terminal input or user command text.
+#[cfg(not(windows))]
+mod local_wsl {
+    use super::{Result, Value};
+
+    const UNSUPPORTED: &str = "当前平台不支持 WSL。请在 Windows 桌面客户端中使用本机 WSL 与 Docker。";
+
+    pub fn distros() -> Result<Vec<Value>> { Err(UNSUPPORTED.into()) }
+    pub fn containers(_: String) -> Result<Vec<Value>> { Err(UNSUPPORTED.into()) }
+    pub fn logs(_: String, _: String) -> Result<Value> { Err(UNSUPPORTED.into()) }
+    pub fn terminal(_: String) -> Result<()> { Err(UNSUPPORTED.into()) }
+}
+
+#[cfg(windows)]
+mod local_wsl {
+    use super::{json, Result, Value};
+    use ops_ssh::ops_core::{limited_bytes, wsl};
+    use std::{
+        os::windows::process::CommandExt,
+        path::PathBuf,
+        process::{Command, Output, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const UNAVAILABLE: &str = "无法启动 WSL。请在 Windows 上安装并启用 WSL，再刷新发行版列表。";
+    const DOCKER_ERROR: &str = "无法读取容器。请确认发行版内已安装 Docker CLI、已启动 Docker 守护进程，且当前用户可访问 /var/run/docker.sock。";
+    const LIMIT: u64 = 512 * 1024;
+
+    fn command() -> Result<Command> {
+        // Never search the working directory for wsl.exe.
+        let root = std::env::var_os("SystemRoot").ok_or(UNAVAILABLE)?;
+        let system = if cfg!(target_pointer_width = "32") { "Sysnative" } else { "System32" };
+        Ok(Command::new(PathBuf::from(root).join(system).join("wsl.exe")))
+    }
+
+    fn distro_command(name: &str) -> Result<Command> {
+        if !wsl::valid_distro(name) {
+            return Err("不支持此 WSL 发行版名称".into());
+        }
+        let mut cmd = command()?;
+        cmd.args(["-d", name]);
+        Ok(cmd)
+    }
+
+    fn docker(name: &str) -> Result<Command> {
+        let mut cmd = distro_command(name)?;
+        // --exec bypasses the distribution's shell. Pin the local socket even
+        // when the CLI's current context points to another machine.
+        cmd.args(["--exec", "docker", "--host=unix:///var/run/docker.sock"]);
+        Ok(cmd)
+    }
+
+    fn capture(cmd: &mut Command) -> Result<Output> {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const ERROR: &str = "读取 WSL 输出失败或超过 512 KiB 限制";
+        let mut child = cmd.creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|_| UNAVAILABLE)?;
+        let stdout = child.stdout.take().ok_or(ERROR)?;
+        let stderr = child.stderr.take().ok_or(ERROR)?;
+        // Drain both pipes concurrently. A child waiting on a full pipe must
+        // not prevent the deadline from being checked.
+        let out = thread::spawn(move || limited_bytes(stdout, LIMIT));
+        let err = thread::spawn(move || limited_bytes(stderr, LIMIT));
+        let start = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if out.is_finished() && err.is_finished() => {
+                    let stdout = out.join().map_err(|_| ERROR)?.map_err(|_| ERROR)?;
+                    let stderr = err.join().map_err(|_| ERROR)?.map_err(|_| ERROR)?;
+                    if stdout.len() + stderr.len() > LIMIT as usize { return Err(ERROR.into()); }
+                    return Ok(Output { status, stdout, stderr });
+                }
+                Ok(_) if start.elapsed() < Duration::from_secs(15) => thread::sleep(Duration::from_millis(25)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("WSL 响应超时或已中断，请稍后刷新".into());
+                }
+            }
+        }
+    }
+
+    // Only the Windows management command uses UTF-16LE. Linux commands
+    // return bytes directly, including non-ASCII UTF-8 log messages.
+    fn decode_list(bytes: &[u8]) -> Result<String> {
+        const ERROR: &str = "无法解码 WSL 发行版列表";
+        if bytes.starts_with(&[0xff, 0xfe]) || bytes.contains(&0) {
+            if bytes.len() % 2 != 0 { return Err(ERROR.into()); }
+            let words: Vec<_> = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+            let text = String::from_utf16(&words).map_err(|_| ERROR)?;
+            return Ok(text.trim_end_matches('\0').into());
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| ERROR.into())
+    }
+
+    pub fn distros() -> Result<Vec<Value>> {
+        let output = capture(command()?.args(["--list", "--verbose"]))?;
+        if !output.status.success() {
+            return Err("无法列出发行版，请确认已启用 WSL 并安装了 Linux 发行版。".into());
+        }
+        let text = decode_list(&output.stdout)?;
+        let start = text.trim_start_matches('\u{feff}').trim_start();
+        if start.starts_with("Windows Subsystem for Linux has no installed distributions")
+            || start.starts_with("适用于 Linux 的 Windows 子系统没有已安装的分发")
+        {
+            return Ok(Vec::new());
+        }
+        Ok(wsl::parse_distros(&text)?.into_iter().map(|d| json!({
+            "name": d.name, "state": d.state, "version": d.version, "isDefault": d.is_default,
+        })).collect())
+    }
+
+    pub fn containers(distro: String) -> Result<Vec<Value>> {
+        let output = capture(docker(&distro)?.args(["ps", "--all", "--no-trunc", "--format", wsl::PS_FORMAT]))?;
+        if !output.status.success() { return Err(DOCKER_ERROR.into()); }
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| "Docker 列表不是有效的 UTF-8")?;
+        Ok(wsl::parse_containers(text)?.into_iter().map(|c| json!({
+            "id": c.id, "name": c.name, "image": c.image, "state": c.state,
+            "status": c.status, "ports": c.ports,
+        })).collect())
+    }
+
+    pub fn logs(distro: String, container_id: String) -> Result<Value> {
+        if !wsl::valid_container_id(&container_id) { return Err("无效的 Docker 容器 ID".into()); }
+        let output = capture(docker(&distro)?.args(["logs", "--tail", "100", &container_id]))?;
+        if !output.status.success() {
+            return Err("无法读取日志，请检查 Docker、容器是否仍存在及日志驱动是否支持读取。".into());
+        }
+        // Docker forwards the container's two streams separately. Never
+        // return raw command diagnostics on failure or send bytes to a PTY.
+        Ok(json!({
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        }))
+    }
+
+    pub fn terminal(distro: String) -> Result<()> {
+        const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+        distro_command(&distro)?.creation_flags(CREATE_NEW_CONSOLE).spawn().map_err(|_| UNAVAILABLE)?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn list_wsl_distros() -> Result<Vec<Value>> {
+    worker(local_wsl::distros).await
+}
+
+#[tauri::command]
+async fn list_wsl_containers(distro: String) -> Result<Vec<Value>> {
+    worker(move || local_wsl::containers(distro)).await
+}
+
+#[tauri::command]
+async fn read_wsl_logs(distro: String, container_id: String) -> Result<Value> {
+    worker(move || local_wsl::logs(distro, container_id)).await
+}
+
+#[tauri::command]
+async fn open_wsl_terminal(distro: String) -> Result<()> {
+    worker(move || local_wsl::terminal(distro)).await
+}
+
 #[tauri::command]
 async fn list_ports(app: AppHandle, session_id: String) -> Result<Vec<ListeningPort>> {
     list_snapshot(app, session_id, Action::ListPorts, |remote| remote.list_ports()).await
@@ -802,6 +967,7 @@ fn main() {
             terminal_input, terminal_resize, disconnect, exec_command, get_status,
             list_services, read_journal, audit_journal_copy,
             list_processes, list_containers, list_ports, list_filesystems, list_interfaces,
+            list_wsl_distros, list_wsl_containers, read_wsl_logs, open_wsl_terminal,
             list_files, download, upload,
             transfer_status, cancel_transfer, retry_transfer, resolve_transfer, clear_transfers
         ])

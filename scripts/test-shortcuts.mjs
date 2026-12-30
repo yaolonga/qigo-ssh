@@ -67,7 +67,7 @@ test('terminal copy requires the physical C key, Ctrl, Shift and a selection eve
     'navigator.clipboard.writeText(term.getSelection())')
 })
 
-test('terminal find and Escape exclude unrelated fields, Enter steps wrap and arrow buttons have no key binding',()=>{
+test('terminal find and Escape allow the history menu but exclude unrelated fields, Enter steps wrap',()=>{
   const [,find,next,previous,exit] = rows('终端与搜索')
   assert.deepEqual(keys(rows('终端与搜索').slice(1)),[['Mod+F'],['Enter'],['Shift+Enter'],['Escape']])
   assert.match(find.scope,/当前窗格.*其他输入框/)
@@ -75,9 +75,15 @@ test('terminal find and Escape exclude unrelated fields, Enter steps wrap and ar
   assert.match(previous.action,/上一个/)
   assert.match(exit.action,/关闭.*聚焦终端/)
   checkSource('TerminalSearch','blocked || e.isComposing || e.defaultPrevented',
-    'target!==input.current && target!==getTerminal()?.textarea',
+    `if (target instanceof HTMLElement && target.closest('input,textarea,select,[contenteditable]') &&
+        !target.closest('.terminal-find') && target!==getTerminal()?.textarea) return`,
     "(e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='f'",
-    "term && e.key==='Escape'","e.key!=='Enter' || e.nativeEvent.isComposing",'move(e.shiftKey?-1:1)')
+    "term && e.key==='Escape'",
+    'if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode===229 || draft!==undefined) return',
+    `else if (e.key==='Enter') {
+       e.preventDefault()
+       move(e.shiftKey?-1:1)
+     }`)
   assert.equal(stepMatch(2,1,3),0)
   assert.equal(stepMatch(0,-1,3),2)
 })

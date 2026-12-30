@@ -3,10 +3,11 @@ import { createPortal } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { routeFor, type Backend, type Profile } from './api'
 import { Button, Icon } from './Icon'
+import { reachabilityAddress, reachabilityFileName, type Check } from './reachabilityExport'
 import {
-  filterReachability, reachabilityAddress, reachabilityCsv, reachabilityFileName, reachabilityFilters, reachabilitySnapshot,
-  type Check, type ReachabilityFilter,
-} from './reachabilityExport'
+  filterReachabilityRows, reachabilityView, reachabilityViewCsv, statusFilters, statusLabels, type StatusFilter,
+} from './reachabilityFilter'
+import { nextSort, reachabilityColumns, type ReachabilityColumn, type ReachabilitySort } from './reachabilitySort'
 
 export function useReachability(api:Backend, index:Map<string,Profile>) {
   const [checks,setChecks] = useState(new Map<string,Check>())
@@ -107,33 +108,39 @@ function SummaryEntry(props:Results) {
   </>
 }
 
-const filters = Object.keys(reachabilityFilters) as ReachabilityFilter[]
-const colors = {all:'var(--bright)',reachable:'var(--teal)',unreachable:'var(--error)',unknown:'var(--amber)'}
+const filters = Object.keys(statusFilters) as StatusFilter[]
+const columns = Object.keys(reachabilityColumns) as ReachabilityColumn[]
+const colors = {
+  all:'var(--bright)',reachable:'var(--teal)',unreachable:'var(--error)',unknown:'var(--amber)',
+  unchecked:'var(--sub)',queued:'var(--sub)',running:'var(--blue)',
+}
 
 function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const list = useRef<HTMLUListElement>(null)
+  const input = useRef<HTMLInputElement>(null)
   const [query,search] = useState('')
-  const [filter,select] = useState<ReachabilityFilter>('all')
+  const [filter,select] = useState<StatusFilter>('all')
+  const [sort,setSort] = useState<ReachabilitySort>(null)
   const [downloadFailed,failDownload] = useState(false)
-  const {rows,summary,progress} = useMemo(()=>reachabilitySnapshot(index,checks),[index,checks])
-  const matches = useMemo(()=>filterReachability(rows,filter,query),[rows,filter,query])
+  const {rows,summary,progress} = useMemo(()=>reachabilityView(index,checks),[index,checks])
+  const {matches,counts} = useMemo(()=>filterReachabilityRows(rows,filter,query,sort),[rows,filter,query,sort])
   useLayoutEffect(()=>{
     const panel = dialog.current!
     panel.showModal()
-    panel.querySelector('input')?.focus()
+    input.current?.focus()
     return ()=>panel.close()
   },[])
   useLayoutEffect(()=>{
     list.current?.scrollTo(0,0)
     failDownload(false)
-  },[filter,query])
+  },[filter,query,sort])
 
   function download() {
     if (!matches.length) return
     failDownload(false)
     try {
-      const blob = new Blob(['\uFEFF',reachabilityCsv(matches)],{type:'text/csv;charset=utf-8'})
+      const blob = new Blob(['\uFEFF',reachabilityViewCsv(matches)],{type:'text/csv;charset=utf-8'})
       const link = document.createElement('a')
       const url = URL.createObjectURL(blob)
       try {
@@ -152,42 +159,57 @@ function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
     onCancel={e=>{e.preventDefault();close()}}>
     <header><h2>TCP 连通性汇总</h2><Button label="关闭连通性汇总" icon="close" onClick={close}/></header>
     <div className="container-summary" style={{marginInline:0}}>
-      <span>共 {index.size} 个连接 · 已完成 {rows.length}</span>
-      <span>未检测 {progress.unchecked} · 等待检测 {progress.queued} · 检测中 {progress.running}</span>
-    </div>
-    <div className="container-counts" role="group" aria-label="按检测状态筛选"
-      style={{display:'flex',flexWrap:'wrap',padding:'0 0 10px',gap:6}}>
-      {filters.map(key=><button key={key} aria-pressed={filter===key} onClick={()=>select(key)}
-        style={{flex:'1 1 100px',fontSize:12}}>
-        <b style={{color:colors[key]}}>{summary[key].count}</b>
-        {reachabilityFilters[key]} · {summary[key].percent}%
-      </button>)}
+      <span>共 {index.size} 个连接 · 已完成 {summary.all.count}</span>
+      <span>未发起 {progress.unchecked} · 等待检测 {progress.queued} · 检测中 {progress.running}</span>
     </div>
     <div className="snippet-tools">
+      <div className="container-counts" role="group" aria-label="按检测状态筛选"
+        style={{display:'flex',flex:'1 1 100%',flexWrap:'wrap',padding:'0 0 5px',gap:6}}>
+        {filters.map(key=><button type="button" key={key} aria-pressed={filter===key} onClick={()=>select(key)}
+          style={{flex:'1 1 100px',fontSize:12}}>
+          <b style={{color:colors[key]}}>{counts[key]}</b>
+          {statusFilters[key]}
+          {key!=='all' && key!=='unchecked' && ' · '+summary[key].percent+'%'}
+        </button>)}
+      </div>
       <label className="search"><Icon name="search" size={15}/>
-        <input type="search" aria-label="搜索连通性结果" placeholder="搜索连接名、地址、端口、入口或错误"
+        <input ref={input} type="search" aria-label="搜索连通性结果" placeholder="搜索连接名、地址、端口、入口或错误"
           autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
       </label>
-      {(query || filter!=='all') && <button className="reset-filters" onClick={()=>{search('');select('all')}}>
+      {(query || filter!=='all') && <button type="button" className="reset-filters"
+        onClick={()=>{search('');select('all');input.current?.focus()}}>
         清除筛选
       </button>}
+      <div className="process-tools" role="group" aria-label="连通性排序" style={{fontSize:12,lineHeight:1.5,flexWrap:'nowrap'}}>
+        <button type="button" aria-pressed={!sort} disabled={!matches.length} title="恢复已保存连接的原顺序"
+          onClick={()=>setSort(null)}>原序</button>
+        {columns.map(column=>{
+          const {label} = reachabilityColumns[column]
+          const hint = column==='status' ? '升序为可达、不可达，未知与未检测始终排在最后' : reachabilityColumns[column].hint
+          const active = sort?.column===column
+          const next = nextSort(sort,column)
+          return <button type="button" key={column} data-sort={column} aria-pressed={active} disabled={!matches.length}
+            aria-label={label+(active ? (sort.descending?'，当前降序':'，当前升序') : '')}
+            title={'按'+label+(next.descending?'降序':'升序')+'排列。'+hint}
+            onClick={()=>setSort(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+        })}
+      </div>
       <button className="primary" disabled={!matches.length} onClick={download}
-        title="导出当前筛选结果为 CSV"><Icon name="download" size={15}/>导出 CSV</button>
+        title="按列表顺序导出当前筛选结果为 CSV"><Icon name="download" size={15}/>导出 CSV</button>
     </div>
     <div className="container-summary" style={{marginInline:0}}>
-      <span role="status">显示 {matches.length} / {rows.length} 条结果</span>
-      <span>占比按全部已完成的检测计算，检测失败记为未知。</span>
+      <span role="status">显示 {matches.length} / {counts.all} 个连接</span>
+      <span>未检测含等待和检测中。占比按全部已完成的检测计算，检测失败记为未知。</span>
     </div>
     {downloadFailed && <div className="warning" role="alert">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
     <ul className="container-list" aria-label="连通性结果" tabIndex={0} ref={list}>
       {!matches.length && <li className="hint">
-        {rows.length ? '没有匹配的检测结果' : !index.size ? '尚未添加连接' :
-          progress.running || progress.queued ? '检测尚未完成' : '暂无检测结果，请先在侧栏检测连接'}，无法导出 CSV。
+        {index.size ? '没有匹配的连接' : '尚未添加连接'}，无法导出 CSV。
       </li>}
       {matches.map(row=><li className="container-row" key={row.id}>
         <div style={{flexWrap:'wrap'}}>
           <strong><bdi>{row.name}</bdi></strong>
-          <span style={{color:colors[row.status]}}>{reachabilityFilters[row.status]}
+          <span style={{color:colors[row.status]}}>{statusLabels[row.status]}
             {row.latencyMs!=null && ' · '+row.latencyMs+' ms'}</span>
         </div>
         <div style={{flexWrap:'wrap',color:'var(--detail)',fontSize:12}}>
@@ -218,10 +240,10 @@ export function CheckButton({profile, entry, check, disabled, onClick}:{
   return <button className={'health '+state} aria-label={'检测 '+profile.name+' · '+title}
     title={title} disabled={disabled} onClick={onClick}>
     {scope && <span className="health-scope">{scope}</span>}
-    <span className="health-status"><Icon name="pulse" size={13}/>{text}</span>
+    <span className="health-status"><Icon name="pulse" size={13}/>{check ? text : '检测'}</span>
     {check?.time ? <time dateTime={check.time.toISOString()}>
       {check.time.toLocaleTimeString('zh-CN',{hour12:false})}
-    </time> : !pending && <span>检测</span>}
+    </time> : null}
     {check?.failure && !pending && <span className="health-scope">{check.failure}</span>}
   </button>
 }

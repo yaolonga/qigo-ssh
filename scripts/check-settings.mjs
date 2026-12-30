@@ -25,7 +25,7 @@ await checkPreview(async (page,url)=>{
     await click('.settings-panel .primary')
     await page.waitForSelector('dialog',{hidden:true})
   }
-  const theme=light=>click('[aria-label="主题"] button:'+(light?'last':'first')+'-child')
+  const theme=id=>click('[aria-label="主题"] button[data-theme="'+id+'"]')
   const cursor=n=>click('[aria-label="光标样式"] button:nth-child('+n+')')
   const blink=()=>click('[name="cursorBlink"]')
   const saved=()=>page.waitForSelector('.reset-settings:enabled')
@@ -36,7 +36,7 @@ await checkPreview(async (page,url)=>{
     const get=name=>panel.querySelector('[name="'+name+'"]')
     return {
       fontSize:+get('fontSize').value, fontFamily:get('fontFamily').value,
-      theme:panel.querySelector('[aria-label="主题"] .selected').innerText==='深色'?'dark':'light',
+      theme:panel.querySelector('[aria-label="主题"] .selected').dataset.theme,
       scrollback:+get('scrollback').value, cursorBlink:get('cursorBlink').checked,
       cursorStyle:({块:'block',下划线:'underline',竖线:'bar'})[panel.querySelector('[aria-label="光标样式"] .selected').innerText],
     }
@@ -48,8 +48,8 @@ await checkPreview(async (page,url)=>{
         const style=getComputedStyle(row)
         const view=getComputedStyle(row.closest('.xterm').querySelector('.xterm-viewport'))
         return style.fontSize===size+'px' && style.fontFamily.includes(family) &&
-          view.backgroundColor===(light?'rgb(248, 250, 252)':'rgb(12, 16, 21)') &&
-          style.color===(light?'rgb(38, 54, 74)':'rgb(206, 214, 226)')
+          view.backgroundColor===(light?'rgb(248, 250, 252)':'rgb(11, 20, 35)') &&
+          style.color===(light?'rgb(38, 54, 74)':'rgb(214, 226, 241)')
       })
   },{},count,size,light,family)
   const fits=async()=>{
@@ -118,7 +118,22 @@ await checkPreview(async (page,url)=>{
   const before=await rowCounts()
   await open()
   const dark=await colors()
-  await theme(true)
+  for (const [id,background,foreground] of [
+    ['ink','rgb(12, 12, 14)','rgb(230, 227, 225)'],
+    ['jade','rgb(240, 246, 237)','rgb(33, 63, 52)'],
+  ]) {
+    await theme(id)
+    await saved()
+    await page.waitForFunction((id,bg,fg)=>{
+      const terms=document.querySelectorAll('.xterm')
+      return document.documentElement.dataset.theme===id && terms.length===2 &&
+        [...terms].every(term=>getComputedStyle(term.querySelector('.xterm-viewport')).backgroundColor===bg &&
+          getComputedStyle(term.querySelector('.xterm-rows')).color===fg)
+    },{},id,background,foreground)
+    assert.equal((await read()).theme,id)
+    assert.equal((await colors())[4],background)
+  }
+  await theme('light')
   await panes(2,14,true,'Cascadia Mono')
   const light=await colors()
   light.forEach((color,i)=>assert.notEqual(color,dark[i]))
@@ -161,13 +176,14 @@ await checkPreview(async (page,url)=>{
   await panes(3,14,false,'Cascadia Mono')
   assert.deepEqual(await read(),defaults)
   assert.deepEqual(await colors(),dark)
-  await theme(true)
+  assert.equal(await page.evaluate(()=>localStorage.getItem('harbor-ssh.demo.palette')),'dark')
+  await theme('light')
   await saved()
   assert.deepEqual(requests,[])
   await page.reload()
-  await panes(1,14,false,'Cascadia Mono')
-  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0])
-  console.log('reset cancel + confirm, preview is memory only, reload restores demo defaults')
+  await panes(1,14,true,'Cascadia Mono')
+  assert.deepEqual(await page.evaluate(()=>[Object.entries(localStorage),sessionStorage.length]),[[['harbor-ssh.demo.palette','light']],0])
+  console.log('reset cancel + confirm, only palette persists across demo reload')
 
   // Keep the mock desktop's file in the test process across page reloads.
   let stored={...defaults,fontSize:16,fontFamily:'menlo',theme:'light',scrollback:2000}
@@ -272,7 +288,7 @@ await checkPreview(async (page,url)=>{
   assert.ok(await page.evaluate(()=>window.mock.resizes.at(-1)<window.mock.initial&&window.mock.connects===1))
   await open()
   await page.evaluate(()=>window.mock.fail=true)
-  await theme(false)
+  await theme('dark')
   await waitText('dialog [role=alert]','写入权限')
   assert.equal(stored.theme,'light')
   await panes(1,24,true,'Menlo')
@@ -280,7 +296,7 @@ await checkPreview(async (page,url)=>{
   await click('.settings-panel footer button:nth-last-child(2)')
   await panes(1,24,false,'Menlo')
   await page.evaluate(()=>window.mock.hold=true)
-  await theme(true)
+  await theme('light')
   await page.waitForFunction(()=>!!window.mock.release)
   await cursor(2)
   await blink()
@@ -294,6 +310,24 @@ await checkPreview(async (page,url)=>{
   assert.deepEqual(await read(),stored)
   await close()
   console.log('mock desktop load, 1500 lines trimmed to 1000, resize, no invalid saves, write failure and retry, serialized saves and reload')
+
+  // Variants survive a restart, but the desktop still receives the six v1 fields.
+  for (const [id,base] of [['ink','dark'],['jade','light']]) {
+    await open()
+    await theme(id)
+    await saved()
+    await close()
+    assert.equal(stored.theme,base)
+    await page.reload()
+    await open()
+    assert.deepEqual(await read(),{...stored,theme:id})
+    await close()
+  }
+  await open()
+  await theme('light')
+  await saved()
+  await close()
+  console.log('ink and jade persist across mock desktop reloads with compatible IPC values')
 
   corrupt=true
   const count=saves.length

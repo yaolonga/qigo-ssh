@@ -4,6 +4,10 @@ import { SshConfigPanel } from './SshConfigPanel'
 import { QuickConnect } from './QuickConnect'
 import { filterShortcuts, formatShortcut, groupShortcuts, helpKey, isHelpShortcut, quickKey } from './shortcuts'
 import { BroadcastPanel, useBroadcast } from './BroadcastPanel'
+import {
+  allConnectionFilters, connectionScopeLabels, connectionScopes, filterConnections,
+  type ConnectionFilters, type ConnectionScope,
+} from './connectionFilter'
 import { groupLabel, serverSections, sortServers } from './connectionList'
 import { connectionCsv, connectionFileName, connectionSummary } from './connectionSummary'
 import { TerminalSearch } from './TerminalSearch'
@@ -20,10 +24,12 @@ import { HistoryDialog, Metrics, useMetricNotices } from './Metrics'
 import { Services } from './Services'
 import { Processes } from './Processes'
 import { Containers } from './Containers'
+import { WslDocker } from './WslDocker.jsx'
 import { Ports } from './Ports'
 import { Disks } from './Disks'
 import { Interfaces } from './Interfaces'
 import { SnippetLibrary } from './SnippetLibrary'
+import { palettes } from './settings'
 import { SettingsPanel, useAppSettings } from './SettingsPanel'
 import { AuditLog } from './AuditLog'
 import { Fingerprints } from './Fingerprints'
@@ -46,6 +52,7 @@ type Dialog =
   | { kind:'broadcast' }
   | { kind:'settings' }
   | { kind:'audit' }
+  | { kind:'wslDocker' }
   | { kind:'transfers' }
   | { kind:'fingerprints' }
   | { kind:'sshConfig'; preview:SshConfigPreview }
@@ -134,26 +141,31 @@ function ServerList({servers,ready,notify,children}:{
     } catch { notify('无法发起连接清单下载，请检查浏览器下载设置。') }
   }
 
-  return <div className="grow" style={{overflowY:'auto'}}>
-    {ready && <div className="disk-summary" role="group" aria-label="全部已保存连接汇总" style={{overflowWrap:'anywhere'}}>
-      <strong style={{color:'var(--label)'}}>已保存 {summary.total}</strong>
-      {summary.total>0 && <>
-        <span>收藏 {summary.favorites}</span>
-        <span>分组 {summary.groups}</span>
-        <span>带标签 {summary.tagged}</span>
-        <span title="按已配置跳板的连接计，含失效引用">经跳板 {summary.viaJump}</span>
-        <span title="按已保存的授权开关统计">MCP 授权 {summary.mcp}</span>
-        <span>已固定指纹 {summary.fixed}</span>
-        <span style={{color:summary.missingJumps ? 'var(--amber)' : undefined}}>失效跳板引用 {summary.missingJumps}</span>
-      </>}
-      <button type="button" disabled={!summary.total} onClick={exportCsv} aria-describedby="connection-export-note"
-        title="导出全部已保存连接，包含筛选隐藏和已折叠的连接" style={{flexBasis:'100%',whiteSpace:'normal'}}>
-        <Icon name="download" size={13}/>导出连接清单 CSV
-      </button>
-      <p id="connection-export-note">{summary.total
-        ? '导出全部连接，含明文主机和用户名。不含私钥路径、指纹原文、密码或最近使用时间。'
-        : '尚未添加服务器，无法导出连接清单。'}</p>
-    </div>}
+  return <div className="inventory">
+    {ready && <details className="inventory-summary">
+      <summary>
+        <Icon name="down" size={13}/>连接清单
+        <span className="grow"/>
+        <span>已保存 {summary.total}</span><span>收藏 {summary.favorites}</span>
+      </summary>
+      <div className="disk-summary" role="group" aria-label="全部已保存连接汇总">
+        {summary.total>0 && <>
+          <span>分组 {summary.groups}</span>
+          <span>带标签 {summary.tagged}</span>
+          <span title="按已配置跳板的连接计，含失效引用">经跳板 {summary.viaJump}</span>
+          <span title="按已保存的授权开关统计">MCP 授权 {summary.mcp}</span>
+          <span>已固定指纹 {summary.fixed}</span>
+          <span style={{color:summary.missingJumps ? 'var(--amber)' : undefined}}>失效跳板引用 {summary.missingJumps}</span>
+        </>}
+        <button type="button" disabled={!summary.total} onClick={exportCsv} aria-describedby="connection-export-note"
+          title="导出全部已保存连接，包含筛选隐藏和已折叠的连接" style={{flexBasis:'100%',whiteSpace:'normal'}}>
+          <Icon name="download" size={13}/>导出连接清单 CSV
+        </button>
+        <p id="connection-export-note">{summary.total
+          ? '导出全部连接，含明文主机和用户名。不含私钥路径、指纹原文、密码或最近使用时间。'
+          : '尚未添加服务器，无法导出连接清单。'}</p>
+      </div>
+    </details>}
     <div className="serverlist">{children}</div>
   </div>
 }
@@ -183,11 +195,17 @@ function App({ api }: { api:Backend }) {
     catch { return false }
   }),[servers,index])
   const [{tabs,current,pair},setWorkspace] = useState<Workspace>({tabs:[],current:''})
-  const [filter,search] = useState('')
   const [dialog,show] = useState<Dialog>()
   const [message,announce] = useState('')
   const [checking,check] = useState('')
   const [menu,setMenu] = useState('')
+  const strip = useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{
+    strip.current?.querySelector('.current')?.scrollIntoView({block:'nearest',inline:'nearest'})
+  },[current])
+  useLayoutEffect(()=>{
+    if (menu) document.querySelector('.server .menu')?.scrollIntoView({block:'nearest'})
+  },[menu])
   const [serversOpen,toggleLeft] = useState(true)
   const [statusOpen,toggleRight] = useState(true)
   // Browser windows can be narrower than the desktop minimum. Keep the
@@ -205,8 +223,7 @@ function App({ api }: { api:Backend }) {
   const [statusView,showStatus] = useState<'metrics'|'services'|'processes'|'containers'|'ports'|'disks'|'interfaces'>('metrics')
   const [bottom,toggleBottom] = useState(true)
   const [full,expand] = useState(false)
-  const [groupFilter,setGroupFilter] = useState('')
-  const [tagFilter,setTagFilter] = useState('')
+  const [filters,setFilters] = useState(allConnectionFilters)
   const [collapsed,setCollapsed] = useState(new Set<string>())
   const [ready,setReady] = useState(false)
   const [backupBusy,setBackupBusy] = useState(false)
@@ -235,22 +252,8 @@ function App({ api }: { api:Backend }) {
       next = index.get(next)?.jumpProfileId
     }
   }
-  const groupOptions = new Set<string>()
-  const tagOptions = new Set<string>()
-  const visible:Profile[] = []
-  const needle = filter.trim().toLowerCase()
-  const filtering = !!(needle || groupFilter || tagFilter)
-  for (const p of ranked) {
-    const { group = '', tags = [] } = p
-    groupOptions.add(group)
-    for (const tag of tags) tagOptions.add(tag)
-    // Prefix option values so the empty group is distinct from "all".
-    if (groupFilter && groupFilter !== 'group:' + group) continue
-    if (tagFilter && !tags.includes(tagFilter)) continue
-    if (needle && !(p.name + ' ' + address(p)).toLowerCase().includes(needle)) continue
-    visible.push(p)
-  }
-  const groups = serverSections(visible,collapsed)
+  const {matches,counts,groupOptions,tagOptions,filtering} = useMemo(()=>filterConnections(ranked,filters),[ranked,filters])
+  const groups = serverSections(matches,collapsed)
   const live = tab?.phase === 'live'
 
   const notify = useCallback((message:string) => {
@@ -311,8 +314,12 @@ function App({ api }: { api:Backend }) {
     setWorkspace(prev=>removeTab(prev,id))
     if (tabs.length===1) expand(false)
   }
+  function updateFilters(change:Partial<ConnectionFilters>) {
+    setFilters(current=>({...current,...change}))
+    setCollapsed(new Set())
+  }
   function resetFilters() {
-    search(''); setGroupFilter(''); setTagFilter(''); setCollapsed(new Set())
+    updateFilters(allConnectionFilters)
   }
   function toggleGroup(name:string) {
     const next = new Set(collapsed)
@@ -429,29 +436,35 @@ function App({ api }: { api:Backend }) {
 
   // A menu item may own the focus that help must restore on dismissal.
   return <div className="app" onClick={()=>{if (dialog?.kind!=='shortcuts') setMenu('')}}>
-    <header className="top" style={{flexWrap:'wrap',flexShrink:0,rowGap:4,paddingBlock:4}}>
-      <div className="brand"><span className="mark"><Icon name="term" size={21}/></span>Harbor <span>SSH</span></div>
-      <div className="layout">
-        <Button label="服务器面板" icon="panels" active={left && !full} onClick={()=>{
-          expand(false)
-          if (compact) setCompact(left?'none':'left')
-          else toggleLeft(!left)
-        }}/>
-        <Button label="文件面板" icon="bottom" active={bottom && !full} onClick={()=>{ expand(false); toggleBottom(!bottom) }}/>
-        <Button label="状态面板" icon="stats" active={right && !full} onClick={()=>{
-          expand(false)
-          if (compact) setCompact(right?'none':'right')
-          else toggleRight(!right)
-        }}/>
-      </div>
-      <span className="grow"/>
+    <header className="top">
+      <div className="brand"><span className="mark"><Icon name="term" size={22}/></span>Harbor <span>SSH</span></div>
       {api.preview && <span className="demo" title="仅模拟数据，不连接真实服务器">演示模式</span>}
+      <div className="launch">
+        <button className="primary" onClick={create} title="新建连接" aria-label="新建连接"><Icon name="plus" size={17}/><span>新建连接</span></button>
+        <button onClick={quickConnect} disabled={!!checking || backupBusy} title={'快速连接 · '+formatShortcut(quickKey,platform)} aria-label="快速连接">
+          <Icon name="bolt"/><span>快速连接</span><kbd>{formatShortcut(quickKey,platform)}</kbd>
+        </button>
+      </div>
       <button className="top-action" title="命令片段" onClick={()=>show({kind:'snippets'})}><Icon name="bookmark" size={16}/>命令片段</button>
       <button className="top-action fingerprints" title="主机指纹" disabled={!!checking || backupBusy}
         onClick={()=>show({kind:'fingerprints'})}><Icon name="shield" size={16}/>主机指纹</button>
       <button className="top-action audit" title="审计日志" onClick={()=>show({kind:'audit'})}><Icon name="time" size={16}/>审计日志</button>
       <button className="top-action mcp" title="MCP" onClick={about}><Icon name="bot" size={17}/>MCP <span>{shared.length}</span></button>
-      <div className="fields" style={{gap:4,marginLeft:'auto'}}>
+      <span className="grow"/>
+      <div className="layout">
+        <Button label="服务器面板" caption="连接" icon="panels" active={left && !full} onClick={()=>{
+          expand(false)
+          if (compact) setCompact(left?'none':'left')
+          else toggleLeft(!left)
+        }}/>
+        <Button label="文件面板" caption="文件" icon="bottom" active={bottom && !full} onClick={()=>{ expand(false); toggleBottom(!bottom) }}/>
+        <Button label="状态面板" caption="监控" icon="stats" active={right && !full} onClick={()=>{
+          expand(false)
+          if (compact) setCompact(right?'none':'right')
+          else toggleRight(!right)
+        }}/>
+      </div>
+      <div className="fields tools">
         <button type="button" className="square" aria-label={helpTitle} aria-haspopup="dialog" aria-keyshortcuts="Control+/ Meta+/"
           title={helpTitle+'（'+formatShortcut(helpKey,platform)+'）'} disabled={!!checking || backupBusy}
           onMouseDown={e=>e.preventDefault()} onClick={e=>{e.stopPropagation();openShortcuts()}}>
@@ -468,22 +481,31 @@ function App({ api }: { api:Backend }) {
     </header>
     <div className="workspace">
       {left && !full && <aside className="sidebar">
-        <header><h2>服务器</h2><span className="count">{servers.length}</span><span className="grow"/>
+        <header><Icon name="server" size={17}/><h2>服务器</h2><span className="count">{servers.length}</span><span className="grow"/>
           <button className="check-all" disabled={!servers.length || health.busy}
             title="检测全部已保存连接的 TCP 可达性，含筛选外连接。经跳板时只测最外层入口。"
-            onClick={()=>void health.run(servers)}>{health.busy ? '检测中…' : '检测全部'}</button>
-          <Button label="新建连接" icon="plus" onClick={create}/></header>
-        <div className="search"><Icon name="search" size={15}/><input type="search" ref={query} placeholder="搜索服务器" value={filter} onChange={e=>{search(e.target.value);setCollapsed(new Set())}} aria-label="搜索服务器" />
-          {!filter && <button className="quick-trigger" title="快速连接" aria-label="快速连接"
+            onClick={()=>void health.run(servers)}><Icon name="pulse" size={14}/>{health.busy ? '检测中…' : '检测全部'}</button>
+        </header>
+        <div className="search"><Icon name="search" size={15}/><input type="search" ref={query} placeholder="搜索名称或地址"
+          value={filters.query} onChange={e=>updateFilters({query:e.target.value})} aria-label="搜索服务器"/>
+          {!filters.query && <button className="quick-trigger" title="快速连接" aria-label="打开快速连接面板"
             disabled={!!checking || backupBusy} onClick={quickConnect}><kbd>{formatShortcut(quickKey,platform)}</kbd></button>}</div>
-        <div className="server-filters">
-          <select aria-label="筛选分组" value={groupFilter} onChange={e=>{setGroupFilter(e.target.value);setCollapsed(new Set())}}>
-            <option value="">全部分组</option>
-            {[...groupOptions].map(g=><option key={g} value={'group:'+g}>{groupLabel(g)}</option>)}
+        {/* The reachability summary also mounts a button in this row. */}
+        <div className="server-filters" style={{gap:3,marginInline:6}}>
+          <select aria-label="筛选分组" title={groupOptions.get(filters.group) ?? '全部分组'} style={{paddingInline:0}}
+            value={filters.group} onChange={e=>updateFilters({group:e.target.value})}>
+            <option value="" aria-label="全部分组">分组</option>
+            {[...groupOptions].map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select>
-          <select aria-label="筛选标签" value={tagFilter} onChange={e=>{setTagFilter(e.target.value);setCollapsed(new Set())}}>
-            <option value="">全部标签</option>
+          <select aria-label="筛选标签" title={filters.tag || '全部标签'} style={{paddingInline:0}}
+            value={filters.tag} onChange={e=>updateFilters({tag:e.target.value})}>
+            <option value="" aria-label="全部标签">标签</option>
             {[...tagOptions].map(t=><option key={t} value={t}>{t}</option>)}
+          </select>
+          <select aria-label="筛选连接范围" style={{flex:1.4,paddingInline:0}} value={filters.scope}
+            title={`连接范围 · ${connectionScopeLabels[filters.scope]} ${counts[filters.scope]}，按全部已保存连接计数`}
+            onChange={e=>updateFilters({scope:e.target.value as ConnectionScope})}>
+            {connectionScopes.map(scope=><option key={scope} value={scope}>{connectionScopeLabels[scope]} {counts[scope]}</option>)}
           </select>
         </div>
         {filtering && <button className="reset-filters" onClick={resetFilters}><Icon name="close" size={13}/>清除筛选</button>}
@@ -491,6 +513,7 @@ function App({ api }: { api:Backend }) {
           {groups.map(({name,profiles,continued,total})=><section key={profiles[0].id}>
             <button className="group" aria-expanded={!collapsed.has(name)} onClick={()=>toggleGroup(name)}>
               <Icon name={collapsed.has(name)?'right':'down'} size={13}/>
+              <Icon name={collapsed.has(name)?'folder':'folderOpen'} size={15}/>
               <span title={groupLabel(name)}>{groupLabel(name)}{continued?'（续）':''}</span><small>{total}</small>
             </button>
             {!collapsed.has(name) && <div>
@@ -508,7 +531,6 @@ function App({ api }: { api:Backend }) {
                       {!p.username && <span className="missing-user">待补填用户名</span>}
                       {forwarded.has(p.id) && <span className="server-forward"><Icon name="forward" size={12}/>端口转发中</span>}
                       {jump && <span className="server-jump" title={'经 ' + jump.name + ' · ' + address(jump)}>经 {jump.name}</span>}
-                      {!!p.tags?.length && <span className="server-tags" title={p.tags.join('、')}>{p.tags.join(' · ')}</span>}
                     </span>
                   </button>
                   <div className="server-actions">
@@ -517,6 +539,7 @@ function App({ api }: { api:Backend }) {
                       onClick={()=>void favoriteServer(p)}><Icon name="star"/></button>
                     <button className="square more" aria-label={p.name + ' 选项'} onClick={e=>{e.stopPropagation();setMenu(menu === p.id ? '' : p.id)}}><Icon name="more"/></button>
                   </div>
+                  {!!p.tags?.length && <span className="server-tags" title={p.tags.join('、')}>{p.tags.join(' · ')}</span>}
                   {entry ? <CheckButton profile={p} entry={entry} check={health.checks.get(p.id)}
                     disabled={health.busy} onClick={()=>void health.run([p])}/>
                     : <span className="health">跳板路径异常，无法确定检测入口</span>}
@@ -533,7 +556,6 @@ function App({ api }: { api:Backend }) {
           </section>)}
           {!groups.length && ready && filtering && !!servers.length && <p className="hint">没有匹配的服务器</p>}
         </ServerList>
-        <button className="add" onClick={create}><Icon name="plus"/>新建连接</button>
         <div className="backups">
           <button disabled={backupBusy} onClick={()=>void backup('import')}><Icon name="upload" size={15}/>导入配置</button>
           <button disabled={backupBusy} onClick={()=>void backup('export')}><Icon name="download" size={15}/>导出配置</button>
@@ -544,15 +566,15 @@ function App({ api }: { api:Backend }) {
       </aside>}
       <main>
         <div className="tab-strip">
-          <div className="tabs">
+          <div className="tabs" ref={strip}>
             {tabs.map(t=><div key={t.id} className={'tab'+(current===t.id?' current':'')}>
-              <button className="tabname" aria-current={current===t.id} onClick={()=>activate(t.id)}><i className={'dot'+(t.phase==='live'?' on':'')}/><span>{t.profile.name}</span></button>
+              <button className="tabname" title={t.profile.name+' · '+address(t.profile)+' · '+phaseLabel[t.phase]} aria-current={current===t.id} onClick={()=>activate(t.id)}><i className={'dot'+(t.phase==='live'?' on':'')}/><span>{t.profile.name}</span></button>
               <Button label={'关闭 '+t.profile.name} icon="close" onClick={()=>closeTab(t.id)}/>
             </div>)}
             <Button label="打开连接" icon="plus" onClick={servers.length ? focusServer : create}/>
           </div>
-          <button className="square export-trigger" title="导出终端文本" aria-label="导出终端文本" aria-haspopup="dialog"
-            onMouseDown={e=>e.preventDefault()} onClick={exportTerminal}><Icon name="download"/></button>
+          <button className="export-trigger" title="导出终端文本" aria-label="导出终端文本" aria-haspopup="dialog"
+            onMouseDown={e=>e.preventDefault()} onClick={exportTerminal}><Icon name="download"/><span>导出文本</span></button>
           <button className="split-trigger" aria-haspopup={pair?undefined:'dialog'} disabled={tabs.length<2}
             title={pair?'保留当前标签，退出分屏':tabs.length<2?'请先打开至少两个标签':'选择第二个终端窗格'}
             onMouseDown={e=>e.preventDefault()} onClick={()=>{
@@ -580,14 +602,17 @@ function App({ api }: { api:Backend }) {
               <Button label="断开连接" icon="power" danger onClick={()=>closeTab(tab.id)}/>
             </header>}
             <TerminalArea split={!!pair} compact={!!compact}>
-              {tabs.map(t=><TerminalPane key={t.id} api={api} tab={t} active={current===t.id} settings={preferences.settings}
+              {tabs.map(t=><TerminalPane key={t.id} api={api} tab={t} active={current===t.id} settings={preferences.settings} palette={preferences.palette}
                 position={pair?.[0]===t.id?'first':pair?.[1]===t.id?'second':undefined}
                 activate={()=>activate(t.id)} reconnect={()=>open(index.get(t.profile.id) ?? t.profile)}
                 blockInput={!!dialog} takeTicket={takeTicket} update={update} register={register} error={notify}/>)}
               {!tab && <div className="empty">
                 <div className="hero"><Icon name="term" size={41}/></div><h1>Harbor SSH</h1>
                 <p>{servers.length ? '从服务器列表中选择一台主机开始会话' : '添加第一台服务器，开始远程会话'}</p>
-                <button className="primary" onClick={create}><Icon name="plus"/>新建连接</button>
+                <div className="fields">
+                  {!!servers.length && <button className="primary" disabled={!!checking || backupBusy} onClick={quickConnect}><Icon name="bolt"/>快速连接</button>}
+                  <button className={servers.length?'':'primary'} onClick={create}><Icon name="plus"/>新建连接</button>
+                </div>
               </div>}
             </TerminalArea>
             {live && bottom && !full && <Files key={current} sessionId={current} api={api} notify={notify}
@@ -623,6 +648,13 @@ function App({ api }: { api:Backend }) {
       <span className={live?'success':''}><Icon name="shield" size={14}/>{live?(api.preview?'模拟连接':'已连接'):checking?'核对指纹中':tab?.phase === 'opening'?'正在连接':'未连接'}</span>
       {live && <><span>SSH-2</span><span>{tab.profile.auth === 'key'?'私钥认证':'密码认证'}</span></>}
       <div className="grow"/>
+      <button className={compact?'square':undefined} title="本机 WSL 与 Docker" aria-label="本机 WSL 与 Docker"
+        style={{color:'var(--teal)'}} aria-haspopup="dialog" disabled={!!checking || backupBusy}
+        onClick={()=>show({kind:'wslDocker'})}><Icon name="box" size={14}/>{!compact && 'WSL'}</button>
+      <button className="theme-link" title="更换主题" aria-label={'更换主题，当前'+palettes[preferences.palette].name}
+        disabled={preferences.loading} onClick={()=>show({kind:'settings'})}>
+        <Icon name="palette" size={14}/>{palettes[preferences.palette].name}
+      </button>
       <TransferButton state={transfers} open={openTransfers}/>
       {tab?.size && <span>{tab.size.cols} × {tab.size.rows}</span>}
       <span>UTF-8</span><span>xterm-256color</span>
@@ -654,6 +686,7 @@ function App({ api }: { api:Backend }) {
     {dialog?.kind === 'forwards' && <Forwards api={api} profile={dialog.profile} index={index} runtime={runtime} close={close}/>}
     {dialog?.kind === 'transfers' && <Transfers api={api} state={transfers} close={close}/>}
     {dialog?.kind === 'audit' && <AuditLog api={api} close={close}/>}
+    {dialog?.kind === 'wslDocker' && <WslDocker api={api} close={close}/>}
     {dialog?.kind === 'fingerprints' && <Fingerprints api={api} index={index} inUse={activeServers}
       update={setServers} close={close}/>}
     {dialog?.kind === 'snippets' && <SnippetLibrary api={api} close={close}

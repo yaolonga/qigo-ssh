@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Backend, Snippet, SnippetDraft } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 import {
-  examples, readSnippetFile, saveSnippetImport, serializeSnippets, snippetError,
+  readSnippetFile, saveSnippetImport, serializeSnippets, snippetError,
   snippetLimit, type SnippetPreview,
 } from './snippet'
 import {
   favoritesFirst, parseSnippetFavorites, pruneSnippetFavorites, serializeSnippetFavorites, toggleSnippetFavorite,
 } from './snippetFavorites'
+import { filterSnippets, snippetFilters, type SnippetFilter } from './snippetFilter'
+import { nextSnippetSort, snippetColumns, sortSnippets, type SnippetColumn, type SnippetSort } from './snippetSort'
 import { snippetCatalogCsv, snippetCatalogFileName, snippetSummary } from './snippetStats'
 import { utf8Length } from './commandText'
 
@@ -19,6 +21,7 @@ type Action = { kind:'edit'; draft:SnippetDraft } | { kind:'delete'; row:Snippet
 
 const pageSize = 50
 const favoritesKey = 'harbor-ssh.snippet-favorites.v1'
+const columns = Object.keys(snippetColumns) as SnippetColumn[]
 
 function useSnippetFavorites(rows:readonly Snippet[]|undefined) {
   const [{ids,available},setFavorites] = useState(()=>{
@@ -134,12 +137,18 @@ export function SnippetLibrary({ api, target, fill, close }: {
   const [preferFavorites,setPreferFavorites] = useState(false)
   const [loadError,setLoadError] = useState('')
   const [query,search] = useState('')
+  const [filter,setFilter] = useState<SnippetFilter>('all')
+  const [sort,setSort] = useState<SnippetSort>(null)
   const [action,setAction] = useState<Action>()
   const [busy,setBusy] = useState(false)
   const [error,warn] = useState('')
   const searchBox = useRef<HTMLInputElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  const results = useRef<HTMLDivElement>(null)
+  const {matches,builtins,active:filtering} = useMemo(()=>filterSnippets(rows,query,filter),[rows,query,filter])
+  const sorted = useMemo(()=>matches && sortSnippets(matches,sort),[matches,sort])
 
+  useLayoutEffect(()=>{ results.current?.scrollTo(0,0) },[query,filter,sort])
   useEffect(()=>{
     api.invoke('list_snippets',undefined)
       .then(list=>setRows(list.sort((a,b)=>b.updatedAt-a.updatedAt)))
@@ -148,6 +157,12 @@ export function SnippetLibrary({ api, target, fill, close }: {
   useEffect(()=>{
     if (!action) searchBox.current?.focus()
   },[action])
+
+  function clearFilters() {
+    search('')
+    setFilter('all')
+    searchBox.current?.focus()
+  }
 
   function change(next?:Action) {
     if (busy) return
@@ -188,7 +203,7 @@ export function SnippetLibrary({ api, target, fill, close }: {
         if (issue) { warn(issue); return }
         const saved = await api.invoke('save_snippet',{snippet:action.draft})
         setRows(list=>[saved,...(list ?? []).filter(s=>s.id!==saved.id)])
-        search('')
+        clearFilters()
       } else {
         const { id } = action.row
         await api.invoke('delete_snippet',{id})
@@ -203,7 +218,7 @@ export function SnippetLibrary({ api, target, fill, close }: {
     return <SnippetImport api={api} preview={action.preview} close={back} done={saved=>{
       if (saved.length) {
         setRows(list=>[...saved].reverse().concat(list ?? []))
-        search('')
+        clearFilters()
       }
     }}/>
   }
@@ -243,17 +258,33 @@ export function SnippetLibrary({ api, target, fill, close }: {
     if (issue) { warn(issue); return }
     if (!target || !fill(row.command,row.name)) warn(disconnected)
   }
-  const needle = query.trim().toLowerCase()
-  const matches = (row:Text) => [row.name,row.command,row.description].some(s=>s.toLowerCase().includes(needle))
-  const filtered = rows?.filter(matches)
-  const mine = preferFavorites && filtered ? favoritesFirst(filtered,favorites) : filtered
-  const builtins = examples.filter(matches)
+  // Stable grouping keeps the selected order within each group. Exports still use rows.
+  const mine = preferFavorites && sorted ? favoritesFirst(sorted,favorites) : sorted
 
   return <Modal title="命令片段库" close={close} className="snippet-library">
-    <div className="snippet-tools">
-      <div className="search"><Icon name="search"/>
+    <div className="snippet-tools" style={{flexWrap:'wrap',gap:6}}>
+      <div className="search" style={{flexBasis:160,paddingInline:6}}><Icon name="search"/>
         <input type="search" aria-label="搜索片段" ref={searchBox} value={query}
           placeholder="搜索名称、命令或说明" onChange={e=>search(e.target.value)}/>
+      </div>
+      {summary && <select aria-label="按说明筛选个人片段" title="按说明筛选个人片段，数量来自完整个人库。内置示例只按关键词搜索。"
+        style={{margin:0,width:'auto',height:36,padding:'0 4px',fontSize:12}}
+        value={filter} disabled={!summary.total} onChange={e=>setFilter(e.target.value as SnippetFilter)}>
+        {snippetFilters.map(({value,label,count})=>
+          <option key={value} value={value}>{label} {summary[count]}</option>)}
+      </select>}
+      <div className="process-tools" role="group" aria-label="个人片段排序" style={{margin:0,fontSize:12}}>
+        <button type="button" aria-pressed={!sort} disabled={!mine?.length}
+          title="恢复个人片段原序，保留筛选和收藏优先设置" onClick={()=>setSort(null)}>原序</button>
+        {columns.map(column=>{
+          const {label,hint} = snippetColumns[column]
+          const active = sort?.column===column
+          const next = nextSnippetSort(sort,column)
+          return <button type="button" key={column} data-sort={column} aria-pressed={active} disabled={!mine?.length}
+            aria-label={label+(active ? (sort.descending?'，当前降序':'，当前升序') : '')}
+            title={(preferFavorites?'收藏在前，组内':'')+'按'+label+(next.descending?'降序':'升序')+'排列。'+hint}
+            onClick={()=>setSort(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+        })}
       </div>
       <button className="primary" disabled={!rows} onClick={()=>edit({id:'',name:'',command:'',description:''})}>
         <Icon name="plus"/>新建片段
@@ -272,12 +303,13 @@ export function SnippetLibrary({ api, target, fill, close }: {
       <span>命令共 {summary.totalCharacters} 字符</span>
       <span>最长命令 {summary.longestCommand} 字符</span>
     </div>}
-    <div className="snippet-results">
-      <h3 style={{flexWrap:'wrap'}}>我的片段 {mine && <span className="count">{needle && '匹配 '}{mine.length}</span>}
+    <div className="snippet-results" ref={results}>
+      <h3 style={{flexWrap:'wrap'}}>我的片段 {mine && <span className="count" role="status">{filtering && '匹配 '}{mine.length}</span>}
         {rows && <>
           <span className="count">收藏共 {favorites.size} 条</span>
           <span className="process-tools" style={{margin:0}}>
-            <button type="button" aria-pressed={preferFavorites} onClick={()=>setPreferFavorites(value=>!value)}>
+            <button type="button" aria-pressed={preferFavorites} title="收藏排在前面，两组各自按当前顺序排列"
+              onClick={()=>setPreferFavorites(value=>!value)}>
               收藏优先
             </button>
           </span>
@@ -288,9 +320,12 @@ export function SnippetLibrary({ api, target, fill, close }: {
       </div>}
       {loadError && <div role="alert" className="warning">{loadError}</div>}
       {!rows && !loadError && <div className="hint">正在读取片段…</div>}
-      {mine?.length===0 && <div className="hint">{rows?.length
-        ? '没有匹配的个人片段，仍可导出完整个人片段库。'
-        : '个人片段库为空，无法导出。可以新建或导入片段。'}</div>}
+      {mine?.length===0 && <div className="hint">
+        {rows?.length ? '没有匹配的个人片段，仍可导出完整个人片段库。'
+          : '个人片段库为空，无法导出。可以新建或导入片段。'}
+        {filtering && <button type="button" className="reset-filters" title="清除搜索词和说明筛选"
+          onClick={clearFilters}>清除筛选</button>}
+      </div>}
       {mine?.map(row=>{
         const starred = favorites.has(row.id)
         return <div className="snippet-row" key={row.id}>
@@ -321,7 +356,7 @@ export function SnippetLibrary({ api, target, fill, close }: {
       </div>
     </div>
     <div className="process-tools">
-      <small>两种格式均导出全部个人片段。JSON 含命令原文，CSV 目录仅含名称、说明和命令字符数。文件为明文，请勿包含敏感信息。</small>
+      <small>按原序导出全部个人片段。JSON 含命令原文，CSV 目录仅含名称、说明和命令字符数。文件为明文，请勿包含敏感信息。</small>
       <span hidden><input type="file" accept=".json,application/json" ref={picker} onChange={e=>{
         const file = e.currentTarget.files?.[0]
         e.currentTarget.value = ''

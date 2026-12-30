@@ -1,4 +1,6 @@
 const paths = {
+  bolt:'M14 2 4 14h7l-1 8 10-12h-7z',
+  palette:'M12 3a9 9 0 1 0 0 18c3 0 1-3 2-4s3 0 5-2c4-4 0-12-7-12ZM7 12h.3M10 8h.3M15 8h.3M17 12h.3',
   plus:'M12 5v14M5 12h14',
   close:'m6 6 12 12M6 18 18 6',
   server:'M5 4h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Zm0 9h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2ZM7 7.5h.2M7 16.5h.2',
@@ -53,10 +55,10 @@ export function Icon({ name, size = 16 }: { name: SymbolName; size?: number }) {
     <path d={paths[name]} />
   </svg>
 }
-export function Button({ icon, label, onClick, disabled, active, danger }: {
-  icon: SymbolName; label: string; onClick: () => void; disabled?: boolean; active?: boolean; danger?: boolean
+export function Button({ icon, label, onClick, disabled, active, danger, caption }: {
+  icon: SymbolName; label: string; caption?: string; onClick: () => void; disabled?: boolean; active?: boolean; danger?: boolean
 }) {
   return <button type="button" title={label} aria-label={label} disabled={disabled}
     className={'square' + (active ? ' active' : '') + (danger ? ' danger' : '')}
-    onClick={onClick}><Icon name={icon} /></button>
+    aria-pressed={caption ? active : undefined} onClick={onClick}><Icon name={icon} />{caption && <span>{caption}</span>}</button>
 }

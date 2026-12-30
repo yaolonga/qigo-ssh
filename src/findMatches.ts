@@ -1,7 +1,10 @@
 import type { Terminal } from '@xterm/xterm'
 
+// Keep ASCII word boundaries independent of the query's Unicode case folding.
+const wordChar = /[A-Za-z0-9_]/
+
 // Positions are absolute cell offsets in the current buffer, with exclusive ends.
-export function findMatches(term:Terminal, query:string, sensitive:boolean) {
+export function findMatches(term:Terminal, query:string, sensitive=false, wholeWord=false) {
   const starts:number[] = [], ends:number[] = []
   const {cols} = term
   if (!query) return {starts,ends,cols}
@@ -44,6 +47,12 @@ export function findMatches(term:Terminal, query:string, sensitive:boolean) {
       }
     }
     for (let hit; (hit=pattern.exec(text));) {
+      if (wholeWord && (wordChar.test(text.charAt(hit.index-1)) || wordChar.test(text.charAt(pattern.lastIndex)))) {
+        // A rejected candidate can overlap a valid one. Advance one code point
+        // so a Unicode regexp never restarts inside a surrogate pair.
+        pattern.lastIndex = hit.index + (text.codePointAt(hit.index)!>0xffff ? 2 : 1)
+        continue
+      }
       locate(hit.index)
       starts.push(start)
       locate(pattern.lastIndex-1)

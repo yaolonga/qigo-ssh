@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
-import { terminalOptions, type AppSettings } from './settings'
+import { terminalOptions, type AppSettings, type Palette } from './settings'
 import { address, type Backend, type Profile, type Size, type Ticket } from './api'
 import { terminalClosed } from './broadcast'
 
@@ -16,7 +16,7 @@ export type Controls = {
 }
 
 type Props = {
-  api: Backend; tab: Tab; active: boolean; blockInput: boolean; settings: AppSettings
+  api: Backend; tab: Tab; active: boolean; blockInput: boolean; settings: AppSettings; palette: Palette
   position?:'first'|'second'; activate:()=>void; reconnect:()=>void
   takeTicket: (id: string) => Ticket
   update: (id: string, patch: Partial<Tab>) => void
@@ -24,19 +24,19 @@ type Props = {
   error: (message: string) => void
 }
 
-export function TerminalPane({ api, tab, active, position, activate, reconnect, blockInput, settings, takeTicket, update, register, error }: Props) {
+export function TerminalPane({ api, tab, active, position, activate, reconnect, blockInput, settings, palette, takeTicket, update, register, error }: Props) {
   const node = useRef<HTMLDivElement>(null)
   // Gate ordinary typing independently of explicit broadcast and snippet writes.
   const blocked = useRef(blockInput || !active)
   useLayoutEffect(()=>{ blocked.current = blockInput || !active },[blockInput,active])
-  const initialSettings = useRef(settings)
+  const initialSettings = useRef({settings,palette})
   const terminal = useRef<{term:Terminal; resize:()=>void} | null>(null)
   const sessionId = tab.id
   const id = tab.profile.id
   useEffect(() => {
     const el = node.current!
     const term = new Terminal({
-      ...terminalOptions(initialSettings.current), lineHeight:1.38, allowProposedApi:false,
+      ...terminalOptions(initialSettings.current.settings,initialSettings.current.palette), lineHeight:1.38, allowProposedApi:false,
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -144,9 +144,9 @@ export function TerminalPane({ api, tab, active, position, activate, reconnect, 
   useEffect(() => {
     const pane = terminal.current
     if (!pane) return
-    pane.term.options = terminalOptions(settings)
+    pane.term.options = terminalOptions(settings,palette)
     pane.resize()
-  },[settings])
+  },[settings,palette])
 
   useEffect(() => {
     if (active && !blocked.current) terminal.current?.term.focus()

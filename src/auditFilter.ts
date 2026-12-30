@@ -6,11 +6,17 @@ export type AuditFilters = {
   result:'all' | 'success' | 'failed'
   range:'all' | 'today' | 'week'
   query:string
+  /** Optional for callers using the pre-source filter shape. Missing means all sources. */
+  source?:AuditSourceFilter
 }
 
-export const allAudits:AuditFilters = {category:'',action:'',result:'all',range:'all',query:''}
+export type AuditSourceFilter = 'all' | 'desktop' | 'mcp'
 
-export const auditSource = (e:AuditEvent) => e.source === 'mcp' ? 'MCP' : '桌面端'
+export const allAudits:AuditFilters = {category:'',action:'',result:'all',range:'all',query:'',source:'all'}
+
+/** The audit reader currently emits desktop or mcp. Unknown values stay in the desktop bucket. */
+export const auditSourceKey = (e:AuditEvent):Exclude<AuditSourceFilter,'all'> => e.source === 'mcp' ? 'mcp' : 'desktop'
+export const auditSource = (e:AuditEvent) => auditSourceKey(e) === 'mcp' ? 'MCP' : '桌面端'
 export const auditTool = (e:AuditEvent) => e.tool === 'unknown' ? '未知工具' : e.tool
 export const auditCategory = (e:AuditEvent, labels:typeof auditCategories) =>
   Object.hasOwn(labels,e.category) ? labels[e.category] : '其他'
@@ -26,13 +32,14 @@ export function auditResult(e:AuditEvent) {
 }
 
 export function filterAudit(events:readonly AuditEvent[], filters:AuditFilters, now:number, labels:typeof auditCategories) {
-  const {category,action,result,range,query} = filters
+  const {category,action,result,range,query,source='all'} = filters
   const needle = query.trim().toLowerCase()
   // Count local calendar days, including today, across changes in UTC offset.
   const first = new Date(now)
   if (range === 'week') first.setDate(first.getDate()-6)
   const start = first.setHours(0,0,0,0)
   return events.filter(e=>{
+    if (source !== 'all' && source !== auditSourceKey(e)) return false
     if (category && e.category !== category) return false
     if (action && e.action !== action) return false
     if (result !== 'all' && (cancelled(e) || e.success !== (result === 'success'))) return false

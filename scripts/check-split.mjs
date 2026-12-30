@@ -155,7 +155,7 @@ await checkPreview(async (page,url)=>{
     ]))
     assert.notEqual(colors[0][0],colors[1][0])
     assert.notEqual(colors[0][1],colors[1][1])
-    assert.ok(colors.every(c=>c[2]===(theme==='light'?'rgb(248, 250, 252)':'rgb(12, 16, 21)')))
+    assert.ok(colors.every(c=>c[2]===(theme==='light'?'rgb(248, 250, 252)':'rgb(11, 20, 35)')))
     for (const [width,height] of [[940,650],[750,520],[640,580],[390,680],[1360,860]]) {
       await page.setViewport({width,height})
       await layout(width===1360?'columns':'stacked')
@@ -191,9 +191,9 @@ await checkPreview(async (page,url)=>{
   await click('[aria-label="关闭 Web Production"]')
   await single('Dev Sandbox')
   assert.ok(await page.$(trigger+':disabled'))
-  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0])
+  assert.deepEqual(await page.evaluate(()=>[Object.entries(localStorage),sessionStorage.length]),[[['harbor-ssh.demo.palette','light']],0])
   assert.deepEqual(requests,[])
-  console.log('demo: exit, outside selection, offline history, both close paths, no web storage or network after load')
+  console.log('demo: exit, outside selection, offline history, both close paths, only theme stored, no network after load')
 
   // Simulate only the established desktop commands. Any extra call (including
   // a second login, a persistence operation or a split audit) fails the check.

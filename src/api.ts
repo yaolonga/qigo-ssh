@@ -131,6 +131,9 @@ export type ContainerRow = {
   id:string; name:string; image:string; state:string; status:string; createdAt:string; ports:string
   group:'running'|'stopped'|'other'
 }
+export type WslDistro = { name:string; state:string; version:1|2; isDefault:boolean }
+export type WslContainer = Pick<ContainerRow,'id'|'name'|'image'|'state'|'status'|'ports'>
+export type WslLogs = { stdout:string; stderr:string }
 export type ListeningPort = {
   protocol:'tcp'|'udp'; address:string; port:number; processes:{name:string; pid:number}[]
 }
@@ -250,6 +253,10 @@ export type Commands = {
   audit_journal_copy: [Session & {success:boolean}, void]
   list_processes: [Session, ProcessRow[]]
   list_containers: [Session, ContainerRow[]]
+  list_wsl_distros: [undefined, WslDistro[]]
+  list_wsl_containers: [{distro:string}, WslContainer[]]
+  read_wsl_logs: [{distro:string; containerId:string}, WslLogs]
+  open_wsl_terminal: [{distro:string}, void]
   list_ports: [Session, ListeningPort[]]
   list_filesystems: [Session, Filesystem[]]
   list_interfaces: [Session, NetworkInterface[]]

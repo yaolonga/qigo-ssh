@@ -1,12 +1,14 @@
-# Harbor SSH v1 交接 · 第九轮四路合并后的文档与验证
+# qigo-ssh（栖构 SSH）v1 交接 · 第十八轮整合收尾
 
 ## 总目标与验收
 
-Harbor SSH 是基于 Tauri 2、Rust ssh2、React、TypeScript、Vite 和 xterm.js 的个人 SSH 运维桌面客户端。目标是支持多会话运维，并通过独立的 stdio MCP 进程向获授权的 AI 客户端提供受限只读工具。接手先读根目录 `AGENTS.md`、`BRIEF.md`、`HANDOFF.md`、`README.md`。
+qigo-ssh（栖构 SSH）是基于 Tauri 2、Rust ssh2、React、TypeScript、Vite 和 xterm.js 的个人 SSH 运维桌面客户端。目标是支持多会话运维，并通过独立的 stdio MCP 进程向获授权的 AI 客户端提供受限只读工具。接手先读根目录 `AGENTS.md`、`BRIEF.md`、`HANDOFF.md`、`README.md`。
 
-本轮从干净的 `master`、`9ff4edc` 开始。第九轮四项已合并，第十轮四路仍在独立 worktree 开发。本轮只在主线整合文档和验证，只改 `README.md`、`HANDOFF.md`，不进入其他 worktree，不改源码、脚本或并行记录。
+仓库名为 `qigo-ssh`，主线目录仍为 `/home/hatch/workspace/ssh-ops-client`。更名范围限于两份根文档，不迁移已有数据。
 
-README 已补充键盘快捷键帮助、SFTP 文件排序与已选汇总、分屏比例预设、只读面板快照新鲜度。逐项对照并行记录、主线源码和专项测试，用假数据复核示例。在合并后的主线执行生产构建与全部 Node 测试，区分第九轮实测和沿用的第八轮结果。原生桌面和真实主机仍待验收。
+**兼容标识**　应用标识 `dev.harbor.ssh`、环境变量 `HARBOR_SSH_DATA`、`harbor-settings` 和 `harbor-snippets` 等格式名、`harbor-*.csv` 等下载文件名、`harbor-ssh.` 开头的存储键、MCP 示例服务键 `harbor-ssh` 及 SFTP 临时文件 `.harbor-*.part` 均保留。详见[更名与数据兼容](README.md#更名与数据兼容)。
+
+第十八轮整合已完成。两项功能已合入 `master` 的 `54df241`。已按[主线源码](#第十八轮记录与源码核对)整合连通性状态筛选和终端搜索历史，更新快捷键测试。[本轮主线复验](#第十八轮主线复验)生产构建通过，Node **890/890 通过**。第十九轮两路在研。Windows 打包、qigo 栖构集成和既有待核对项见[下一步](#未完成与下一步第一条指令)。Gemini 暂停。
 
 ## 已完成改动
 
@@ -48,10 +50,163 @@ README 已补充键盘快捷键帮助、SFTP 文件排序与已选汇总、分�
 | `510fb22` | [SFTP 文件排序与已选汇总](docs/parallel/file-sort.md) · `c108ba3` | 表格和四列清单共用排序，勾选按普通文件字节计算占比，批量下载仍按原序入队 |
 | `af1bb02` | [只读面板快照新鲜度](docs/parallel/snapshot-age.md) · `0708e22` | 六个列表与服务日志显示上次成功时间，超过 5 分钟提示手动刷新 |
 | `9ff4edc` | [分屏比例预设](docs/parallel/split-presets.md) · `0f36b6d` | 五档按实际空间限制比例，显示互补百分比，点击后聚焦分隔条 |
+| `0dd3970` | 第九轮文档整合 | 已收录快捷键帮助、SFTP 排序与已选汇总、分屏预设和快照新鲜度，全量 Node 为 471/471 |
+| `3727a7d` | [Docker 容器排序](docs/parallel/container-sort.md) · `25b96ef` | 默认运行中优先，名称、完整镜像按自然顺序排，状态按七种原始值排，七列 CSV 随列表 |
+| `dace46a` | [网络接口排序与仅 UP](docs/parallel/interface-sort.md) · `bf2a08d` | 管理状态筛选与链路排序分开，按匹配接口排序后再按地址展开 CSV |
+| `c0ea0b6` | [命令片段收藏与收藏优先](docs/parallel/snippet-favorites.md) · `c438c25` | 本地只存收藏 ID，搜索后稳定分组，汇总、查重及两种导出仍用完整个人库 |
+| `7830e6b` | [传输队列显示排序](docs/parallel/transfer-sort.md) · `d61dbf2` | 四键双向排序只影响匹配任务的列表和九列 CSV，执行与冲突处理仍按原队列 |
+| `2c0b790` | 第十轮文档整合与 Chromium 回归修复 | 已纳入第十轮记录及容器、网络接口布局调整，原失败的三项模拟检查复验通过 |
+| `3b2b9f1` | [监听端口排序](docs/parallel/port-sort.md) · `07a9118` | 按端口、协议或绑定范围排列套接字，范围排序时「其他」始终最后，六列 CSV 随列表 |
+| `ab4a2b9` | [systemd 服务排序](docs/parallel/service-sort.md) · `4cd188c` | 单元名自然排序，状态升序先列失败，五列 CSV 随列表，日志返回保留排序 |
+| `a6804c1` | [转发规则排序](docs/parallel/forward-sort.md) · `dcc2b36` | 合并后筛选，按名称、类型或运行状态排列，JSON 随列表，启停仍按规则 ID |
+| `5a45ea0` | [主机指纹排序](docs/parallel/fingerprint-sort.md) · `e433b16` | 连接名、完整登录地址和自身固定状态双向排序，JSON 与 CSV 同序，隐藏异常仍阻止写入 |
+| `c25eef1` | [工作区重排](README.md#工作区导航)与[四套可持久化主题](README.md#应用设置) · `8165e83` | 顶栏集中连接操作，三处汇总可展开。深海蓝、晴空白、曜石黑、竹青绿四选一，本机记住当前配色，界面和所有终端同步变色 |
+| `d5bea45` | 第十一轮文档整合 | 端口、服务、转发、指纹四项排序和工作区、主题已写入根文档，全量 Node 为 576/576 |
+| `59d46bf` | [Windows 本机 WSL 与 Docker](docs/parallel/wsl-docker.md) · `50dd9ec` | 底栏打开本机面板，列举发行版、查询容器、分开显示两路日志，可请求独立 WSL 控制台 |
+| `2889e5c` | [进程排序](docs/parallel/process-sort.md) · `32ace03` | CPU、内存、PID、进程名四键双向排序，九列 CSV 跟随表格，匹配进程的两组前三名独立计算 |
+| `0a533b1` | [磁盘排序](docs/parallel/disk-sort.md) · `1736355` | 使用率、总容量、可用空间、挂载点四键双向排序，六列 CSV 跟随列表，容量汇总仍取完整快照 |
+| `00ae37c` | [审计排序](docs/parallel/audit-sort.md) · `2ea4e48` | 匹配事件按时间、类别或结果稳定排序再分页，明细 JSON 和 CSV 跨页同序，汇总包含隐藏项 |
+| `1d3c3f4` | 第十二轮文档整合 | 已收录本机 WSL 与 Docker、进程、磁盘和审计排序，全量 Node 为 626/626。原失败的四项本地 Chromium 检查已复验通过 |
+| `0577af3` | [连通性排序](docs/parallel/reachability-sort.md) · `48074eb` | 已完成结果先筛选，再按延迟、名称或状态稳定排序，九列 CSV 与列表同序 |
+| `4290faa` | [WSL 与 Docker 筛选](docs/parallel/wsl-docker-filter.md) · `3e64013` | 按名称筛发行版，隐藏选中项仍保留目标。容器状态与关键词取交集，按钮始终显示完整快照计数 |
+| `9230859` | [终端搜索选项](docs/parallel/search-options.md) · `bb05ed5` | 区分大小写和全词匹配可组合，改词回首项，切换开关保留序号并限制在有效范围内 |
+| `27bfbb7` | [广播目标筛选](docs/parallel/broadcast-target-filter.md) · `4e46cf0` | 按名称和登录地址筛选，批量操作只改可见在线项，核对和发送包含隐藏的已选在线会话 |
+| `c58238f` | 第十三轮文档整合 | 已收录连通性排序、本机 WSL 与 Docker 筛选、终端搜索选项和广播目标筛选，全量 Node 为 680/680 |
+| `3aa7a86` | [快速连接排序](docs/parallel/quick-connect-sort.md) · `e5dff29` | 对匹配项按名称或分组双向自然排序，键盘和点击使用同一列表，全量统计和分组选项顺序不变 |
+| `309b477` | [个人片段排序](docs/parallel/snippet-sort.md) · `4bb7ebe` | 按名称或命令码点数排序后再按收藏稳定分组，内置示例保序，导出仍用完整个人库原序 |
+| `d575e2f` | [服务日志级别筛选](docs/parallel/journal-filter.md) · `ae2a6bf` | 按消息开头显式标记分五类，计数取完整快照，显示、复制、TXT 和 CSV 共用级别与关键词的交集 |
+| `8ad9570` | [设置项关键词筛选](docs/parallel/settings-search.md) · `0bf5747` | 搜索六项固定文本，保留隐藏草稿与保存队列，导出、导入确认和重置仍覆盖整份设置 |
+| `6914dfc` | [OpenSSH 导入预览排序](docs/parallel/sshconfig-sort.md) · 合并于 `d4e5fbf` | 原序、别名、主机和状态四种顺序只作用于筛选匹配行，分页和七列清单 CSV 共用排序结果，确认导入仍覆盖隐藏行 |
+| `4519657` | [监听端口协议与绑定范围筛选](docs/parallel/port-filter.md) · 合并于 `d4e5fbf` | 协议、绑定范围和关键词取交集，完整快照计数保留意外协议与未知地址，排序和六列 CSV 只取匹配套接字 |
+| `26c1b55` | [进程状态筛选](docs/parallel/process-filter.md) · 合并于 `d4e5fbf` | 按 `STAT` 首字符分组，状态计数取完整快照，关键词、排名、表格和九列 CSV 共用匹配进程 |
+| `4c04ae4` | [WSL/Docker 容器排序](docs/parallel/wsl-docker-sort.md) · 合并于 `d4e5fbf` | 默认运行中优先，名称、完整镜像和 Docker 状态可双向排序，同值稳定保序，日志仍使用原容器对象和完整 ID |
+| `ae3e4d7` | 第十五轮文档整合 | 已收录 OpenSSH 预览排序、监听端口和进程状态筛选、WSL/Docker 容器排序，全量 Node 为 771/771 |
+| `8fd38a9` | [文件系统使用率分级筛选](docs/parallel/disk-filter.md) · `4ce2492` | 全快照按挂载点分高、中、低、未知，分级与挂载点或来源关键词取交集，表格和六列 CSV 同序 |
+| `7628605` | [网络接口地址族筛选](docs/parallel/interface-filter.md) · `826eb10` | 地址族、仅 UP、关键词按接口取交集，下拉框计接口，顶部计地址，七列 CSV 展开匹配接口的全部地址 |
+| `b40a3d5` | [SFTP 文件类型筛选与名称搜索](docs/parallel/file-filter.md) · `5fd322e` | 表格和四列清单只取匹配条目，目录汇总、全选和按原序批量下载仍覆盖隐藏项 |
+| `b7cc97a` | [审计日志来源筛选](docs/parallel/audit-source-filter.md) · `d4df76e` | 来源与其余五项条件取交集，明细按排序跨页导出，汇总及其 CSV 保留全部已加载事件 |
+| `6d63515` | 第十六轮文档整合 | 已收录文件系统、网络接口、SFTP 文件浏览和审计来源筛选，全量 Node 为 803/803 |
+| `61dfccf` | [快速连接范围](docs/parallel/quick-connect-filter.md) · `3b3322e` | 按收藏、已打开或最近使用过筛选，叠加分组和多词搜索，键盘和点击使用排序后的可见项 |
+| `aab42b3` | [侧栏连接范围](docs/parallel/connection-scope-filter.md) · `14296bf` | 范围与搜索、分组、标签取交集，全库计数、检测全部及清单 CSV 包含隐藏连接 |
+| `ad37e6a` | [个人片段说明](docs/parallel/snippet-filter.md) · `e6f17ae` | 个人片段按说明和关键词筛选，内置示例只看关键词，查重和两种导出使用完整个人库 |
+| `7038035` | [设置只看已修改](docs/parallel/settings-changed-filter.md) · `ca57fb1` | 逐项对照当前生效值，无效草稿计入差异，保存生效后自动移出，筛选不改变保存和导入导出范围 |
+| `7a00bf5` | 第十七轮文档整合与更名 | 保留已有兼容标识，Node 856/856 |
+| `3e27bc3` | [连通性状态筛选](docs/parallel/reachability-filter.md) · `57c163f` | 五类计数覆盖全部连接，九列 CSV 包含匹配的未完成项 |
+| `54df241` | [终端搜索历史](docs/parallel/terminal-search-history.md) · `8357154` | 最近 20 条仅存内存，切换活动会话清空 |
+
+## 第十八轮记录与源码核对
+
+两路均基于 `7038035`。各自的组件、纯函数、测试及并行记录与合入版本一致，共 8 个文件。旧轮次的连通性列表与导出范围、搜索条布局以本轮为准。
+
+- [连通性汇总](README.md#连通性汇总与导出)由 `reachabilityView` 补齐连接，`reachabilitySnapshot` 仅按完成数算占比。非法阶段归未发起，结束但 `reachable` 非布尔值归未知。`filterReachabilityRows` 对非法筛选回退全部并保留关键词，未完成项清除旧回复后参与搜索与排序。列表和 `reachabilityViewCsv` 共用 `matches`。
+- [终端搜索历史](README.md#终端搜索历史)由 `TerminalSearch` 持有，`App.tsx` 用 `key={current}` 隔离。`recordSearch` 先截取再去重，`navigateHistory` 保留草稿。`FindBar` 关闭后重置搜索选项。统计在内容宽度不超过 640 像素时换行，360 像素及以下收紧控件。
+- `scripts/test-shortcuts.mjs` 原用例有两处过期断言。窗口处理器跳过搜索条外的输入框、文本区、下拉框和可编辑区域，当前终端文本区例外。`.terminal-find` 内允许搜索框和历史下拉。输入框先排除已处理事件、组字、键码 229 和未提交的组字草稿，再分流历史键与 Enter。未改应用源码。
+
+## 第十七轮记录与源码核对
+
+四个功能提交都基于 `b7cc97a`。本轮逐一比对各路组件、筛选函数、专项测试和并行记录，每路 4 个文件与 `7038035` 一致，合计 16 个文件，互不重叠，正好覆盖 `6d63515..7038035`。各路记录中的待收取文件、只读 Git 和 Vite 临时加载器反映分支当时的环境。主线已合并，使用默认构建脚本。
+
+| 范围 | 主线依据 | 数据流与边界 |
+| --- | --- | --- |
+| [快速连接](README.md#快速连接范围与操作) | `App.tsx`、`QuickConnect.tsx`、`quickConnectSummary.ts`、`quickConnectFilter.ts`、`quickConnectSort.ts` | `ranked` 是完整默认排名，`openIds` 取未断开标签的连接 ID 集合。`quickConnectScopes` 取全量汇总，`filterQuickConnect` 先沿用分组与多词匹配，再限制范围。`sortQuickConnect` 的结果决定高亮、回车、点击和页脚提示。 |
+| [侧栏](README.md#侧栏连接范围) | `App.tsx`、`connectionFilter.ts`、`connectionList.ts`、`connectionSummary.ts`、`api.ts` | `filterConnections` 从 `ranked` 统计所有选项，只把 `matches` 交给 `serverSections`。`updateFilters` 展开分组。`ServerList`、`connectionCsv` 和检测全部仍取 `servers`，快速连接仍取 `ranked`。 |
+| [个人片段](README.md#按说明筛选个人片段) | `SnippetLibrary.tsx`、`snippetFilter.ts`、`snippetStats.ts`、`snippetSort.ts`、`snippetFavorites.ts`、`snippet.ts` | `filterSnippets` 分开返回个人匹配项和示例。前者经 `sortSnippets` 后可用 `favoritesFirst` 稳定分组。`snippetSummary`、收藏清理、导入查重、JSON 和目录 CSV 始终读取完整 `rows`。 |
+| [设置](README.md#筛选设置项) | `SettingsPanel.tsx`、`settingsChanged.ts`、`settingsSearch.ts`、`settings.ts`、`settingsIo.ts` | `filterSettings` 以生效的 `settings` 和 `palette` 计算整份 `changed`，按开关限制 `matchingSettings` 返回的 `matches`。`apply` 在写入成功后更新基准。导出和导入预览使用生效值，筛选不参与序列化。 |
+
+四项筛选只改变前端显示，不增加远端请求、IPC、审计、持久化或 MCP 权限。具体边界见[第十七轮筛选口径](#第十七轮筛选口径)。
+
+## 第十六轮记录与源码核对
+
+四个功能提交均基于 `d4e5fbf`。逐个比对各自的面板、筛选函数、专项测试和并行记录，每路 4 个文件均与 `b7cc97a` 一致，互不重叠，合计 16 个文件，正好覆盖 `ae3e4d7..b7cc97a`。并行记录中的待收取、Git 只读、Bun 兼容运行和 Vite 临时加载器描述各路当时的环境。主线已合并，使用现有 Node 和默认构建脚本即可。
+
+| 范围 | 主线依据 | 数据流与边界 |
+| --- | --- | --- |
+| [文件系统](README.md#远程文件系统容量) | `Disks.tsx`、`diskFilter.ts`、`diskList.ts`、`diskSort.ts`、`diskExport.ts`、`crates/ops-ssh/src/filesystems.rs` | 面板从 `diskList.ts` 复用 90% 常量。由 `filterDisks` 计数和筛选，再用 `sortDisks` 排一次，列表与 `diskCsv` 共用结果。`diskTotals` 直接按完整快照累加 KiB。未知档只处理前端意外输入，桌面端仍校验整批数据。 |
+| [网络接口](README.md#远程网络接口) | `Interfaces.tsx`、`interfaceFilter.ts`、`interfaceSort.ts`、`interfaceExport.ts`、`crates/ops-ssh/src/interfaces.rs` | `filterInterfaces` 按地址数组是否为空计接口，`interfaceSummary` 累加地址条目。先对匹配接口排序，再由 `interfaceCsv` 展开两族地址。显示和按地址数排序时均保留该接口的全部地址。 |
+| [SFTP 文件浏览](README.md#按类型和名称筛选) | `Panels.tsx`、`fileFilter.ts`、`fileSort.ts`、`fileListSummary.ts`、`crates/ops-ssh/src/lib.rs` | `filterFiles` 的匹配项经 `sortFiles` 后交给表格和清单。`fileListSummary` 取完整已加载目录。`fileSelection` 按原目录取可勾选项和已选项，只用匹配集计算隐藏数。单行下载传该行，批量下载传全部已选普通文件。 |
+| [审计日志](README.md#审计汇总与明细导出) | `AuditLog.tsx`、`auditFilter.ts`、`auditSort.ts`、`auditSummary.ts`、`crates/ops-ssh/src/audit.rs` | `auditSourceKey` 统一来源分组，`auditSource` 提供标签。`filterAudit` 后按 `sortAudit` 排序，明细下载在分页前取数，原始来源字段不改写。`auditSummary` 始终读 `snapshot.events`。 |
+
+四项都在前端内存处理。筛选、排序、清除条件和导出不增加远端请求、IPC、审计、持久化或 MCP 权限。SFTP 的路径提交、刷新和实际传输仍走原调用。
+
+## 第十五轮记录与源码核对
+
+四项功能均以 `8ad9570` 为基线，分别由 `6914dfc`、`4519657`、`26c1b55` 和 `4c04ae4` 完成，并在当前主线 `d4e5fbf` 合入。每路均为四个文件，包含面板、纯函数、专项 Node 测试和并行记录，范围互不重叠。合并后逐项对照组件调用、匹配数组、排序副本、分页、导出和空态，未发现并行记录与主线实现的口径差异。四项都只在前端内存处理，没有新增 IPC、持久化、审计或 MCP 权限。
+
+| 范围 | 主线依据 | 核对结果 |
+| --- | --- | --- |
+| [OpenSSH 预览排序](README.md#预览汇总与清单) | `SshConfigPanel.tsx`、`sshConfigSummary.ts`、`sshConfigSort.ts` | 完整预览先按状态和警告筛选，再按原序、最终名称、主机地址或四组状态排序，最后每页 80 行。显式排序使用副本，同值和空值组双向稳定。列表、页脚和七列 CSV 保留原始下标，CSV 覆盖所有匹配页，隐藏的可导入项仍可全选和确认。 |
+| [监听端口筛选](README.md#远程监听端口) | `Ports.tsx`、`portFilter.ts`、`portList.ts`、`portRisk.ts`、`portSort.ts` | 协议、绑定范围和端口/地址/可见进程关键词在同一套接字上取交集。TCP、UDP、其他协议以及全部地址、仅本机、其他范围的计数来自完整快照，意外协议不会进入 TCP/UDP 暴露面汇总。筛选后的行同时供排序和六列 CSV，清除按钮分别或一次清空条件，空快照和零匹配都禁用排序和下载，旧快照失败时仍可操作。 |
+| [进程状态筛选](README.md#远程进程状态) | `Processes.tsx`、`processFilter.ts`、`processList.ts`、`processSort.ts`、`processExport.ts` | 只看 `STAT` 首字符，`R/S/D/Z/T/t` 分别归运行、睡眠、不可中断、僵尸、停止，其余含未知和空值归其他。状态下拉计数和总数取完整快照，显示集合是状态与名称/用户/PID 字面关键词交集，排名、表格排序和九列 CSV 都只取该集合。零匹配可清除两项条件，刷新失败保留旧快照。 |
+| [WSL/Docker 容器排序](README.md#windows-本机-wsl-与-docker) | `WslDocker.tsx`、`wslDockerFilter.ts`、`wslDockerSort.ts`、`wslDocker.ts` | 默认保留筛选结果的运行中优先、名称自然序和完整 ID 收尾。名称、完整镜像和七种 Docker 状态可双向排序，未知非空状态在已知状态后自然排序，空值稳定置尾，同值保留输入顺序。排序只改当前匹配显示，状态计数、关键词、刷新、日志对象和完整 ID 不变，切换发行版或重开恢复默认。 |
+
+四项的假数据专项测试分别为 13/13、13/13、13/13 和 16/16，已包含三键或多条件交集、未知值、空快照、零匹配、分页或 2,048 条上限、排序与 CSV 行序等边界。桌面、真实主机、原生文件选择器、实际下载落盘和 Windows WSL/Docker 尚未验收。
+
+## 第十四轮记录与源码核对
+
+四个功能提交均基于 `27bfbb7`。按各自的提交清单与 `8ad9570` 比对，每路 4 个文件内容一致且互不重叠，合计 16 个文件，恰为 `c58238f..8ad9570` 的全部变更。并行记录中的 Git 只读、待收取文件、临时 Vite 加载器及浏览器依赖缺失只描述各路当时环境。主线无需重新收取或合并。
+
+| 范围 | 主线依据 | 核对结果 |
+| --- | --- | --- |
+| [快速连接](README.md#连接收藏最近使用与快速连接) | `App.tsx`、`connectionList.ts`、`quickConnectSummary.ts`、`quickConnectSort.ts`、`QuickConnect.tsx` | `ranked` 供全量汇总和分组选项使用。先筛选再排序，`active`、上下键、回车和点击都从 `rows` 取目标 |
+| [个人片段](README.md#个人片段排序) | `SnippetLibrary.tsx`、`snippetSort.ts`、`snippetFavorites.ts`、`snippetStats.ts` | 搜索后调用 `sortSnippets`，再按开关调用 `favoritesFirst`。汇总、导入查重、JSON 和 CSV 全部读取 `rows` |
+| [服务日志](README.md#查看服务日志) | `Services.tsx`、`serviceList.ts`、`journalFilter.ts`、`journalExport.ts`、`scripts/check-services.mjs` | `allLines` 供分级统计，`lines` 供行数、列表、复制与两种下载。原脚本正确检查了日志面板本身的溢出 |
+| [设置项](README.md#筛选设置项) | `SettingsPanel.tsx`、`settingsSearch.ts`、`settings.ts`、`settingsIo.ts` | `matchingSettings` 只控制编辑项显示。草稿、校验、保存、导入预览、导出和重置均独立于可见集合 |
+
+**实测与并行记录的差异**　日志读取成功但返回零行时仍有 `snapshot`。五项计数都是 0，级别开关仍可操作，复制、TXT 和 CSV 禁用。无成功快照、正在读取或复制时才禁用级别开关。主线按现有行为记录，未改动数据处理或禁用条件。
+
+**主线修复**　仅调整 `src/Services.tsx` 内 `Journal` 的布局。搜索和匹配数同行，五个级别按钮复用 `range` 等宽排列，计数放在名称下方。行数和两个下载按钮同行，「导出匹配行」移至悬停提示，保留下载图标、格式名、无障碍名称和敏感信息警告。收紧标题及错误提示留白。未改 `journalFilter.ts`、检查脚本、超时、列表最小高度或共享样式。
+
+## 第十三轮记录与源码核对
+
+四个功能提交均基于 `00ae37c`。按各自的提交清单与 `27bfbb7` 比对，每路 4 个文件内容一致且互不重叠，合计 16 个文件，恰为 `1d3c3f4..27bfbb7` 的全部变更。各路记录中的 Git 只读、待收取文件和临时 Vite 加载器只描述当时的独立环境，主线无需重新收取或合并。
+
+| 范围 | 主线依据 | 核对结果 |
+| --- | --- | --- |
+| [连通性汇总](README.md#连通性汇总与导出) | `Reachability.tsx`、`reachabilityExport.ts`、`reachabilitySort.ts` | 汇总先取完整快照，`filterReachability` 之后才排序。列表和 `reachabilityCsv` 共用 `matches` |
+| [本机 WSL 与 Docker](README.md#windows-本机-wsl-与-docker) | `WslDocker.tsx`、`wslDocker.ts`、`wslDockerFilter.ts`、`preview.ts` | `selectedDistro` 用全部发行版。容器筛选随 `DistroPanel` 保留或重置，计数先于关键词匹配 |
+| [终端搜索](README.md#终端内搜索) | `TerminalSearch.tsx`、`findMatches.ts`、`searchSummary.ts` | 在逻辑行检查两侧字符，物理单元格确定高亮和行号。选项切换沿用当前序号，只有改词主动归零 |
+| [广播目标](README.md#筛选与勾选广播目标) | `BroadcastPanel.tsx`、`broadcastTargetFilter.ts`、`broadcast.ts`、`broadcastReport.ts` | 草稿列表用 `visible`，勾选按会话 ID 更新。核对用完整 `broadcastTargets(tabs,checked)`，报告用整批结果 |
+
+## 第十二轮记录与源码核对
+
+四个功能提交都基于 `c25eef1`。逐个取提交文件清单与 `00ae37c` 比对，分别为 10、4、4、4 个文件，内容一致且互不重叠，合计 22 个文件，恰为 `d5bea45..00ae37c` 的全部变化。各路记录中的 Git 只读、待收取文件和 Vite 临时加载器属于各自当时的环境。四路已进入主线，无需重新收取。
+
+| 核对范围 | 主线依据 | 结论 |
+| --- | --- | --- |
+| 本机 WSL | `App.tsx`、`WslDocker.tsx`、`wslDocker.ts`、`api.ts`、`preview.ts`、`src-tauri/src/main.rs`、`crates/ops-core/src/wsl.rs` | 底栏和独立对话框对应四条本机命令。区分真实 Windows 调用、其他平台提示和浏览器内存演示。核对启动条件、固定参数、编码、限额和日志显示 |
+| 进程 | `Processes.tsx`、`processList.ts`、`processSort.ts`、`processExport.ts` | 先由匹配集计算排名，表格和 CSV 共用排序后的 `matches`。进程名取收到的 `comm`，内存并列比较精确 RSS |
+| 磁盘 | `Disks.tsx`、`diskList.ts`、`diskSort.ts`、`diskExport.ts` | 先筛选再按原始字段排列，整数 KiB 独立于格式化。列表和 CSV 共用 `matches`，计数和总量按完整快照逐挂载点计算 |
+| 审计 | `AuditLog.tsx`、`auditFilter.ts`、`auditSort.ts`、`auditSummary.ts`、`crates/ops-ssh/src/audit.rs` | 读取端按毫秒倒序，同毫秒后追加的在前。默认保留读取顺序，显式排序不更新筛选时刻。明细导出在分页之前取数，汇总直接用 `snapshot.events` |
+
+## 第十一轮及界面改版核对
+
+四条排序提交的基线均为 `7830e6b`。逐条按提交文件清单与 `c25eef1` 比对，每路 4 个文件均一致，共 16 个文件，恰为 `2c0b790..5a45ea0` 的全部变化。UI 提交 `8165e83` 的 17 个文件与主线一致。各路记录中的 Git 只读、待收取文件、共享依赖和临时加载器处理均属当时的独立环境，主线无需重新收取或合并。
+
+| 核对范围 | 主线依据 | 核对结果 |
+| --- | --- | --- |
+| 端口与服务 | `Ports.tsx`、`portList.ts`、`portSort.ts`、`portRisk.ts`、`Services.tsx`、`serviceList.ts`、`serviceSort.ts`、`serviceExport.ts` | 端口默认按端点和进程排序，服务默认按快照原序。各自的列表和 CSV 共用 `matches`，全量计数、服务日志入口和请求逻辑独立 |
+| 转发与指纹 | `Forwards.tsx`、`forwardList.ts`、`forwardSort.ts`、`Fingerprints.tsx`、`fingerprintList.ts`、`fingerprintSort.ts` | 转发先合并规则再筛选和排序，指纹先从完整索引生成地址和核验结果。导出均复用排序后的匹配行，状态不可用与缺项有别 |
+| 工作区 | `App.tsx`、`Icon.tsx`、`Panels.tsx`、`Metrics.tsx`、`Reachability.tsx`、`style.css` | 核对顶栏按钮名和提示、窄窗布局、当前标签与菜单滚入视野、连接清单、目录汇总、历史汇总与导出。监控刷新时间移至标题旁，趋势填色保留断采空隙 |
+| 主题 | `SettingsPanel.tsx`、`settings.ts`、`settingsIo.ts`、`themes.css`、`Terminal.tsx`、`scripts/check-settings.mjs` | 核对四个本地配色标识与两种设置值的映射、读写异常、导入与重置、终端初始值和原实例更新 |
+
+## 第十轮记录与源码核对（保留）
+
+四条功能提交均基于 `9ff4edc`。按各自提交的文件清单与 `7830e6b` 比对，每路 4 个文件均一致，合计 16 个文件，恰为 `0dd3970..7830e6b` 的全部变更。各路记录中的 Git 只读、待收取文件和构建加载器调整只描述当时的独立环境。第九轮文档与第十轮功能都已进入主线，无需重新合并。
+
+| 并行记录 | 主线核对点 | 结果 |
+| --- | --- | --- |
+| `container-sort.md` | `Containers.tsx`、`containerList.ts`、`containerSort.ts`、`containerExport.ts`、`test-container-sort.mjs` | 默认取已分组的字典序，显式排序重排匹配副本。列表与下载共用 `matches`，统计仍用完整计数 |
+| `interface-sort.md` | `Interfaces.tsx`、`interfaceList.ts`、`interfaceSort.ts`、`interfaceExport.ts`、`test-interface-sort.mjs` | 搜索后按 `up` 过滤，按 `operState` 等键排序。汇总直接取 `snapshot.rows`，仅 CSV 展开地址 |
+| `snippet-favorites.md` | `SnippetLibrary.tsx`、`snippetFavorites.ts`、`snippet.ts`、`snippetStats.ts`、`preview.ts`、`store/snippets.rs`、`test-snippet-favorites.mjs` | 新建分配 UUID，编辑保留 ID。收藏优先只重排个人搜索结果，导出、汇总和查重直接取 `rows`。星标在编辑按钮之前 |
+| `transfer-sort.md` | `Transfers.tsx`、`transferList.ts`、`transferSort.ts`、`transferExport.ts`、`previewTransfers.ts`、`test-transfer-sort.mjs` | 列表和 CSV 共用已排序的 `matches`。首项冲突取 `rows.find`，已传字节按整队统计，进度条沿用快照 |
+
+**第十轮修复**　在 `src/Containers.tsx` 把匹配数和排序按钮并排，当前方向由箭头和无障碍名称标明，默认规则见按钮提示。`src/Interfaces.tsx` 与容器共用搜索行布局。`src/style.css` 只调整这两个面板，在高度不超过 580 像素时收紧标题、提示、搜索和计数区。保留完整告警、时间、排序按钮和列表滚动。未改 `scripts/check-*.mjs`、`scripts/snapshot-layout.mjs` 或列表最小高度。
+
+**片段检查过期**　新建时已能填入名称并保存。旧检查的两处 `.snippet-actions button` 都点中了新增的第一个按钮「收藏片段」，因此没有打开编辑器，下一步才在 `form label:first-child input` 超时。只把本地 `.local/browser/snippets-check.mjs` 的两处点击改为精确匹配 `aria-label="编辑 Test"` 和 `aria-label="编辑 Own"`，保留原来的输入框选择器、等待时限和断言。该脚本由 Git 忽略，不提交。其他环境若沿用旧脚本，需同步这两处定位。`src/SnippetLibrary.tsx` 未改。
+
+## 第九轮记录与源码核对（保留）
 
 第九轮四条功能提交都基于 `c8bcfa6`。按各自提交的文件清单与 `9ff4edc` 比对，四路各 4 个文件均与主线一致，合计 16 个文件，恰为 `a5ad6b4..9ff4edc` 的全部变更。并行记录中的 Git 只读和待收取文件描述的是各路当时的情况，主线无需重新收集或合并。
-
-## 第九轮记录与源码核对
 
 四份记录的功能描述与主线实现一致。以下为核对依据和容易混淆的边界。各路的单独构建、模拟和提交尝试仅作历史记录。
 
@@ -75,25 +230,269 @@ README 已补充键盘快捷键帮助、SFTP 文件排序与已选汇总、分�
 | `history-stats.md` | `Metrics.tsx`、`historyStats.ts`、`metricsExport.ts`、`store/metrics/history.rs`、`test-history-stats.mjs` | 统计来源、精度、并列规则和 JSON 示例吻合。汇总区位置与「读取中」禁用范围见下文 |
 | `terminal-export-stats.md` | `App.tsx`、`TerminalExport.tsx`、`terminalExportStats.ts`、`terminalText.ts`、`test-terminal-export-stats.mjs` | 一致。入口先拦空白快照，面板按整份保留文本计数，预览独立截短。复制、保存和审计请求未附加统计 |
 
-**记录与实现的差异**　第九轮未改动下述两处实现。本轮复读 `profileValidation.ts` 和 `Metrics.tsx`，以下第八轮结论仍适用。
+**记录与实现的差异**　第九轮复读了 `profileValidation.ts` 和 `Metrics.tsx`。第十轮未改动下述两处实现。第十一轮界面改版后，历史区增加折叠入口，两项待核对问题仍保留。
 
 - **表单边界**　`validateProfile` 先在 `rawGroup + tagText` 上检测控制字符等，再决定是否分字段检查。假数据分别给分组末尾一个孤立高代理码元 `\uD800`、标签开头一个孤立低代理码元 `\uDC00`，单独出现时各能报错。两者同时位于拼接边界时会组成一个码点，其他内容合法时实测 `issues` 为空。此为前端纯函数结果，未验证原生输入或实际保存。旧版 `organization` 也先拼接检查。
 - **历史汇总**　记录称汇总在导出工具下方，实际 `HistoryExport` 先渲染 `HistorySummary`，再渲染「区间统计」「导出 CSV」「导出汇总 JSON」。`loading` 为 `!history && !issue`。尚无当前时段快照且无查询错误时提示读取中，查询失败清空快照。刷新同一时段期间不会预先清掉原快照，原有有效汇总仍可导出。旧提示「使用率按全部采样统计」适用于区间统计，新增汇总和 JSON 只按已加载点计算。
 
 ## 已运行验证与真实结果
 
-### 第九轮合并后巡检与文档复验
+### 第十八轮主线复验
 
-「合并后巡检」为用户提供的主线实测。「本轮复验」在 `master` 的 `9ff4edc` 上按下方 shell 使用项目内缓存、Node.js 22.14.0 和 npm 10.9.2 离线执行。
+在 `54df241` 的主线工作区使用 Node.js 22.14.0、npm 10.9.2、已有依赖和假数据。恢复写权限后从磁盘运行修订后的脚本，限制在两个 CPU 上依次验证。下表为正式复验结果，均退出 0。
 
-| 检查 | 合并后巡检 | 本轮复验 |
+| 检查 | 本轮实测 |
+| --- | --- |
+| `node --experimental-strip-types --test --experimental-test-isolation=none scripts/test-reachability-filter.mjs scripts/test-search-history.mjs scripts/test-shortcuts.mjs` | 52/52 通过，失败、取消、跳过、待办均为 0 |
+| `npm run build` | TypeScript 5.8.3 通过，Vite 6.4.6 默认加载器转换 149 个模块。`dist/` 共 6 个文件、1,046,878 字节。主 JS 535.47 kB，gzip 后 169.45 kB，仍有超过 500 kB 的体积提示 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 77 份脚本，**890/890 通过**，失败、取消、跳过和待办均为 0。Node 提示类型剥离仍为实验功能 |
+
+第十七轮 856 项加本轮新增 34 项共 890 项。下列三组专项用例已计入全量结果。
+
+- **连通性 18 项**　五项全库计数、已完成占比、空库与未检测、非法阶段与状态、逐字段搜索、IPv6、复测清除旧值、缺值稳定置尾、CSV 转义，以及 2,048 条交错数据中的 1,024 条未检测导出。
+- **搜索历史 16 项**　空白、精确去重、20 条淘汰、256 个码点截取、浏览边界与草稿恢复、取消组字、修饰键组合、模拟 xterm 的匹配选项和回绕。
+- **快捷键 18 项**　原失败用例先后命中旧焦点和 Enter 断言。修订后的同一用例在全量 TAP 第 657 项通过，仍检查无关输入框隔离、组字保护和首尾回绕。
+
+**补充复核**　此前在只读环境用模拟元素和 React 钩子调用实际按键处理器，12 类目标共 396 组通过。离线演示初始可导出 4 行，完成后可达 75%、不可达 25%，延迟降序为 33、26、19、12 ms。排队和检测中复测行后五列为空，调用失败转未知。以上不计入 Node 测试数。
+
+**验收边界**　本轮未跑浏览器回归、Rust 或 Tauri 检查。原生桌面与 WebView、真实主机和 SSH、实际 PTY、SFTP 与 CSV 下载落盘、Windows 真机和打包安装均未验收。
+
+### 第十七轮主线复验
+
+在 `master` 的 `7038035` 上，用 Node.js 22.14.0、npm 10.9.2 和项目内已装依赖按[复验 shell](#本工作区复验-shell)离线运行。两条命令均退出 0，未安装系统包，未连接真实主机或数据库。
+
+| 检查 | 本轮实测 |
+| --- | --- |
+| `npm run build` | TypeScript 5.8.3 检查通过，Vite 6.4.6 默认加载器转换 147 个模块。`dist/` 共 6 个文件、1,043,160 字节。主 JS 531.75 kB，gzip 后 168.18 kB，仍有超过 500 kB 的体积提示 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 75 份脚本，**856/856 通过**，失败、取消、跳过、待办均为 0。Node 提示类型剥离仍为实验功能 |
+
+按测试名与本次全量 TAP 输出逐项比对。第十七轮新增 **53/53 通过**，与原有 803 项合计 856 项。各路单跑和模拟交互不重复计数。
+
+| 脚本 | TAP 序号 | 通过 | 边界覆盖 |
+| --- | --- | --- | --- |
+| `test-quick-connect-filter.mjs` | 446–456 | 11/11 | 范围重叠、重复和失效标签、有限时间戳、空组与同名自定义组、IPv6、多词交集、单独清除、换序和 2,048 条交错连接 |
+| `test-connection-filter.mjs` | 76–91 | 16/16 | 跳板缺失或失效、MCP 开关、四项交集、登录地址、续组折叠、取消最后一条收藏、零匹配和原序清单 |
+| `test-snippet-filter.mjs` | 663–674 | 12/12 | 空白说明、重名、字面匹配、仅示例匹配、未加载与空库、收藏和排序、隐藏查重、全库导出和 21,000 条合成记录 |
+| `test-settings-changed.mjs` | 581–594 | 14/14 | 六项逐一修改与撤销、16 种配色组合、数字等价及上下限、非法值、零匹配、部分写入生效与结果独立性 |
+
+**示例复核**　通过标准输入用 esbuild 在内存加载 `preview.ts` 和本轮纯函数。首次检查时，临时片段样例误用了整个数组，缺少命令字段。改为复制单条记录后重跑，四组均通过，未修改仓库脚本。以下检查独立于上述 Node 测试。
+
+- 快速连接只把 Web Production 设为已打开。选「已打开」和「生产环境」并搜 `db01` 时零匹配，只清范围恢复 Database 01。另验只清分组、使用时间 0、负数、未来时间及非有限数。
+- 侧栏「MCP 已授权」叠加「生产环境」、`Web` 和 `deploy` 只命中 Web Production，改选「测试环境」为零。授权计数仍为 1，十列 CSV 按原序保留 4 条。另验失效跳板仍计入范围。
+- 个人库只有无说明的「检查负载」时，搜 `uptime` 并选「有说明」只命中内置「系统负载」。目录 CSV 和 JSON 各保留 1 条个人记录，隐藏的同名导入项仍跳过。
+- 清空字号并开启「只看已修改」后搜 `光标`，修改 1 项、可见 0 项，整份校验仍报错。另验同属深色的两套配色、数字等价、分批生效后的计数和 `harbor-settings` v1 导出。
+
+**文档复核**　README 的 136 处链接和 29 张表格、HANDOFF 的 102 处链接和 27 张表格通过本地目标、锚点和列数检查。4 个 JSON 示例及 2 条 JSONL 可解析，15 段 shell 通过 `bash -n`。两份文档的既有兼容标识均保留。第八轮源码核对、功能口径和「待核对与修正」均与 `7038035` 逐字一致。`git diff --check` 通过，跟踪差异仅涉及这两份文档。
+
+**验收边界**　本轮未跑 Rust、Tauri 检查或浏览器回归。下节的 Chromium 30/30 属于第十六轮巡检。原生桌面与 WebView、真实主机和 SSH、实际 PTY 与 SFTP、系统文件选择和下载落盘、Windows 真机及打包安装均未验收。
+
+### 第十六轮合并后巡检与主线复验
+
+第十六轮合并后巡检数字由用户提供。当时在 `master` 的 `b7cc97a` 使用 Node.js 22.14.0、npm 10.9.2 和项目内已有依赖离线复验。只用假数据，未连接真实主机或安装系统包。
+
+| 检查 | 合并后巡检 | 本轮主线实跑 |
+| --- | --- | --- |
+| `npm run build` | 通过 | 退出码 0。TypeScript 5.8.3 与 Vite 6.4.6 默认加载器通过，143 个模块，`dist/` 生成 6 个文件共 1,039,560 字节。主 JS 528.15 kB，gzip 后 166.90 kB，保留超过 500 kB 的体积提示 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 803/803 通过 | 退出码 0。71 份脚本，**803/803 通过**，失败、取消、跳过和待办均为 0。Node 提示类型剥离仍为实验功能 |
+| Rust 测试 | `ops-core` 43 通过、1 忽略，`ops-ssh` 243 通过，`ops-mcp` 24 通过 | 未复跑 |
+| Tauri `cargo check` | 通过 | 未复跑 |
+| Chromium 模拟回归 | 30/30 个入口全部通过 | 未复跑 |
+
+**专项用例**　逐一匹配本次全量 TAP 输出的测试名。第十六轮新增 32/32 通过，已计入 803 项。
+
+| 脚本 | TAP 序号 | 通过 | 已覆盖边界 |
+| --- | --- | --- | --- |
+| `test-disk-filter.mjs` | 127–138 | 12/12 | 0–100 的全部整数、19 种非法或缺失输入、保留空间、零可用、交集与空数组、同源挂载、四键双向 CSV、2,048 行和 4,096 字节路径 |
+| `test-interface-filter.mjs` | 269–272 | 4/4 | 五个选项、双栈重叠计数、仅 UP 与接口名或地址交集、空快照、零匹配、单项与全部清除 |
+| `test-file-filter.mjs` | 158–169 | 12/12 | 未知类型、字面搜索、异常大小、时间戳 0、空目录、清单顺序、部分或全部隐藏、全选范围、1,000 项中末尾的长名称 |
+| `test-audit-source-filter.mjs` | 26–29 | 4/4 | 桌面端、MCP 与未知来源、原序、来源与类别、动作、结果、关键词组合、空快照与零匹配 |
+
+**示例复核**　另用标准输入和 esbuild 在内存中加载 `preview.ts` 演示数据及主线纯函数，四组断言均通过，独立于 803 项。未启动浏览器，也未写出示例文件。
+
+- Web Production 搜 `Vd`，高档仅 `/data`，低档仅 `/`，中档为空。全部档位按挂载点降序导出与列表同序，总容量 652 GiB、可用 110.75 GiB。Database 01 中档为 `/srv/db`。另注入 101%，归未知，CSV 保留 `101%`。
+- 有 IPv6、仅 UP 与 `2.11/24` 同时命中 `ens3`，CSV 展开为 2 行 IPv4、1 行 IPv6。Database 01 的 `db1` 链路 DOWN，管理状态已启用，无地址仍导出 1 行。
+- SFTP 初始目录单选 `README.md` 占 45%。普通文件按大小降序导出 2 项，改选目录导出 4 项，再搜 `README` 匹配 0/6。后两种情况下均有 2 个隐藏勾选，批量目标仍依次为 `README.md`、`deploy.sh`。
+- 演示审计 8 条，桌面端 6、MCP 2，MCP 失败 1 条，再搜 `exec_command` 为 0 条。另验旧调用缺省来源、未知来源标签与导出原值。合成 88 条事件，六项交集命中 81 条，跨两页明细 JSON 与 CSV 顺序一致，汇总仍计 88 条。
+
+**文档与范围复核**　README 的 120 处链接和 28 张表格、HANDOFF 的 92 处链接和 24 张表格通过本地目标、锚点和列数检查。4 个 JSON 示例及 2 条 JSONL 均可解析，复验 shell 通过 `bash -n`。第八轮源码核对、功能口径和「待核对与修正」均与 `b7cc97a` 逐字一致。`git diff --check` 通过，改动仅涉及两份根文档。
+
+**验收边界**　原生桌面与 WebView、真实主机与 SSH、实际 PTY 和 SFTP、原生文件选择与下载落盘、Windows 真机及打包安装均未验收。
+
+### 第十五轮合并后主线复验
+
+本轮在主线 `d4e5fbf` 以复验 shell、Node.js 22.14.0、npm 10.9.2、TypeScript 5.8.3、Vite 6.4.6 和项目内已有依赖执行。只使用假数据和本机临时目录，没有连接主机或读取凭据。构建和全量 Node 测试均按用户要求实跑。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| `npm run build` | 退出码 0。Vite 转换 **141 个模块**，生成 `dist/` 6 个文件。主 JS 522.85 kB，gzip 后 165.16 kB，保留 Vite 的超过 500 kB 体积提示 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 退出码 0，**771/771 通过**，失败、取消、跳过和待办均为 0。Node 仅提示类型剥离仍是实验功能 |
+| 第十五轮四份专项脚本 | `test-sshconfig-sort.mjs` 13/13、`test-port-filter.mjs` 13/13、`test-process-filter.mjs` 13/13、`test-wsl-docker-sort.mjs` 16/16，共 55 项，已计入 771 项 |
+| Rust、Tauri、Chromium | 本轮合并后巡检未复跑，不能据此宣称通过。第十四轮服务检查的单项历史结果仍见下方，原生桌面、真实主机和 Windows 真机未验收 |
+
+全量测试从空快照、零匹配、未知状态或协议、空值稳定置尾、交集筛选、筛选后排名和导出、跨页 OpenSSH 预览、2,048 条输入以及 WSL 日志对象和完整 ID 保留等边界逐项通过。构建只写入忽略的 `dist/`，没有修改脚本、依赖、共享样式或四路源码。
+
+### 第十四轮合并后巡检与主线复验
+
+合并后巡检结果由用户提供。本轮使用[复验 shell](#本工作区复验-shell)、Node.js 22.14.0、npm 10.9.2 和项目内依赖，在 `master` 的 `8ad9570` 先构建复现，再对布局修复后的产物复验。各列单独记录。
+
+| 检查 | 第十四轮合并后巡检 | 修复后主线复验 |
+| --- | --- | --- |
+| `npm run build` | 通过 | 退出码 0。TypeScript 5.8.3 与 Vite 6.4.6 默认加载器通过，137 个模块，6 个产物共 1,027,801 字节。主脚本 516.39 kB，gzip 后 162.89 kB，触发 500 kB 体积提示 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 716/716 通过 | 退出码 0。63 份脚本，716/716 通过，失败、取消、跳过和待办均为 0。Node 提示类型剥离仍为实验功能 |
+| Rust 测试 | `ops-core` 43 通过、1 忽略，`ops-ssh` 243 通过，`ops-mcp` 24 通过 | 未复跑 |
+| Tauri `cargo check` | 默认和 `--features custom-protocol` 均通过 | 未复跑 |
+| Chromium 模拟回归 | 29/30 通过，唯一失败为 `scripts/check-services.mjs` 的 `deepStrictEqual` 断言 | `node scripts/check-services.mjs` 单跑通过，退出码 0。其余 29 项未复跑 |
+
+**复现与定位**　未改动的脚本在 HeadlessChrome 143.0.7499.0、750×520 下退出 1。第 49 行比较 `geometry.overflow` 与空数组时得到 `[["SECTION","services",216,216,345,362]]`。命中的是服务日志区，宽度正常，控件均可点击，标题未换行。五个级别按钮在 192 像素可用宽度下折成两行，级别组高 50 像素。面板可用高度 345 像素，内容高 362 像素，列表可视高度 89 像素，低于原要求的 90 像素。另用模拟 IPC 加入刷新失败提示，内容高 387 像素。确认是布局回归，原定位和期望有效。
+
+**原检查复验**　刷新、筛选、空列表、审计、会话隔离、乱序回复和断开重连通过。两套主题下服务文字最低对比分别为 7.84 和 6.15。日志四组场景各测 390×680、640×580、750×520、940×650、1360×860，20 次布局检查通过，最低列表高度 109 像素。覆盖 3 个日志会话、10 次读取、4 档行数、500 行与长消息、2 次复制回执，无意外 IPC 或加载后网络请求。
+
+**日志专项补验**　复用本地预览与模拟 IPC，用标准输入运行一次性检查，不计入全量 Node 或巡检数。
+
+- 750×520、255 字符单元名、500 行、五类各 100 行、250 种消息和 250 行重复。模拟时钟前移 6 分钟后刷新超时，陈旧提醒与错误同时出现。面板无溢出，五个按钮仍在一排，所有控件可命中且宽高至少 24 像素，列表可视高度 90 像素。
+- 8 行假数据中 ` CACHE ` 命中 5 行，取消信息和未知后剩 3 行。逐行核对重复项和先后顺序，模拟剪贴板与 TXT 一致，CSV 含 BOM 和 CRLF，两个下载 Blob 均逐字节符合预期。另核对 UTC 搜索、全不选、只选未知、忙时禁用、刷新失败保留、切换行数、空快照仍可切换级别、返回重开恢复默认。无额外读取或意外 IPC。
+
+**第十四轮 Node 覆盖**　按测试名逐项匹配本次全量 TAP 输出。新增 36/36 通过，连同第十三轮的 680 项共 716 项。
+
+| 测试脚本 | 本次 TAP 序号 | 通过 | 覆盖的边界 |
+| --- | --- | --- | --- |
+| `test-quick-connect-sort.mjs` | 372–381 | 10/10 | 默认排名、两键双向、前导零、空组与自定义「未分组」、分组与多词搜索、清除分组、零匹配和 2,048 条 |
+| `test-snippet-sort.mjs` | 578–590 | 13/13 | 自然顺序、等长与同名、码点和 UTF-8 字节、收藏分组、隐藏项、目录原序、编辑更新及 21,000 条 |
+| `test-journal-filter.mjs` | 272–275 | 4/4 | 大小写、方括号、相似前缀与未知、全量计数、关键词和级别交集、空快照与空集合 |
+| `test-settings-search.mjs` | 511–519 | 9/9 | 六项元数据、顺序、空白、连续子串、内置选项、跨字段不匹配、特殊字符、长输入及结果独立性 |
+
+**文档与范围复核**　用前端纯函数和假数据核对 README 中的自然排序与空组、命令码点与收藏分组、设置搜索和日志标记示例，均通过。README 的 111 处链接和 25 张表格、HANDOFF 的 75 处链接和 18 张表格通过本地目标、锚点与列数检查。4 个 JSON 示例和 2 条 JSONL 可解析，复验 shell 通过 `bash -n`。第八轮记录与源码核对、功能口径及「待核对与修正」段落与 `8ad9570` 逐字一致。`git diff --check` 通过，差异仅涉及两份根文档与 `src/Services.tsx`。
+
+**验收边界**　只用假数据，Chromium 只检查服务及其日志。未复跑 Rust、Tauri 或整套浏览器回归。原生桌面、真实主机和 `journalctl`、实际 SSH、PTY、SFTP、系统剪贴板、文件落盘、重启持久化、Windows 真机与打包安装均未验收。
+
+### 第十三轮合并后巡检与主线复验
+
+合并后巡检结果由用户提供。本轮在 `master` 的 `27bfbb7` 使用[复验 shell](#本工作区复验-shell)、Node.js 22.14.0 和 npm 10.9.2 离线执行构建与 Node 测试。两列独立记录，不重复累计。
+
+| 检查 | 第十三轮合并后巡检 | 本轮主线复验 |
+| --- | --- | --- |
+| `npm run build` | 通过 | 退出码 0。TypeScript 5.8.3 与 Vite 6.4.6 默认加载器通过，133 个模块，6 个产物共 1,021,323 字节。主脚本 509.91 kB，超过 500 kB 提醒阈值，gzip 后 160.89 kB |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 680/680 通过 | 退出码 0。59 份脚本，680/680 通过，无失败、取消、跳过或待办。Node 提示类型剥离仍为实验功能 |
+| Rust 测试 | `ops-core` 43 通过、1 忽略，`ops-ssh` 243 通过，`ops-mcp` 24 通过 | 未复跑 |
+| Tauri `cargo check` | 默认和 `--features custom-protocol` 均通过 | 未复跑 |
+| Chromium 模拟回归 | 30/30 通过 | 未复跑 |
+
+**第十三轮 Node 覆盖**　逐条用四份脚本的测试名匹配全量 TAP 输出，新增 54/54 通过，与上轮的 626 项合计 680 项。
+
+| 测试脚本 | 本次 TAP 序号 | 通过 | 覆盖的边界 |
+| --- | --- | --- | --- |
+| `test-reachability-sort.mjs` | 398–412 | 15/15 | 三键双向、原序与并列、0 ms、不可达耗时、非法值、未知状态、复测、入口搜索、2,048 行与 CSV |
+| `test-wsl-docker-filter.mjs` | 661–669 | 9/9 | 发行版仅匹配名称，状态与关键词交集、健康说明、未知状态、完整 ID 片段、计数、空列表与零匹配 |
+| `test-search-options.mjs` | 413–429 | 17/17 | 两开关组合、ASCII 和中文边界、重叠候选、组合字符与双宽占位格、软硬换行、两种缓冲区、序号限制及回绕 |
+| `test-broadcast-target-filter.mjs` | 53–65 | 13/13 | 多词跨字段、IPv6、同名会话、禁用行、三种批量操作、隐藏勾选、零匹配仍可核对、断开与重连 |
+
+**README 示例复核**　用主线演示数据、xterm 和纯函数在内存核对以下四组示例，未计入 680 项。一次性 esbuild 脚本首次把 `./wslDocker` 解析为不存在的 `wslDocker.tsx`。仅在该脚本中让 `.ts` 优先于 `.tsx` 后通过。项目的 `npm run build` 直接使用默认加载器成功，无需修改构建配置。
+
+- 连通性可达 75%、不可达 25%。延迟降序为 33、26、19、12 ms，CSV 与列表同序，「不可达」叠加 `dev` 只剩 Dev Sandbox。
+- Ubuntu-24.04 三组各 1 个，`8080` 命中 `local-api`。`/build:4` 配运行中零匹配，配已停止命中双路日志的 `local-build`。其他组的 `local-cache` 日志为空，「开发环境」容器列表为空。
+- 全词搜 `hit` 与 `中` 的边界示例通过。序号按 `6/6 → 3/3 → 3/5` 变化，清零后再有匹配从第 1 项开始。
+- 依次筛选 Web 和 Database 并全选可见，得到可见 1/3、已选 2、隐藏已选 1。清空可见勾选后，核对名单只剩 Web Production。未发送任何输入。
+
+**文档与范围复核**　README 的 102 处链接和 23 张表格、HANDOFF 的 66 处链接和 15 张表格通过本地目标、锚点与列数检查。4 个 JSON 示例和 2 条 JSONL 可解析，复验 shell 通过 `bash -n`。第八轮记录与源码核对、功能口径及「待核对与修正」段落均与 `27bfbb7` 逐字一致。`git diff --check` 通过，变更仅限两份根文档。
+
+**验收边界**　仅用假数据。未复跑 Rust、Tauri 或 Chromium。原生桌面、真实主机与跳板、实际 SSH、PTY、SFTP、原生审计与存储、下载落盘、Windows 目标编译与真机、WSL、Docker、独立控制台和打包安装均未验收。
+
+### 第十二轮合并后巡检与主线复验
+
+以下为第十二轮历史记录。合并后巡检结果由用户提供。当时在 `master` 的 `00ae37c` 上使用 Node.js 22.14.0 和 npm 10.9.2 离线复验。浏览器只访问回环生产预览，使用演示数据和模拟 IPC。两次结果分列，不将四项复跑记为一次全量 30/30。
+
+| 检查 | 第十二轮合并后巡检 | 本轮主线复验 |
+| --- | --- | --- |
+| `npm run build` | 通过 | 退出码 0。TypeScript 5.8.3 与 Vite 6.4.6 默认加载器通过，130 个模块，6 个产物共 1,015,087 字节。主脚本 503.68 kB，超过 500 kB 提醒阈值，gzip 后 158.99 kB |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 626/626 通过 | 退出码 0。55 份脚本，626/626 通过，失败、取消、跳过、待办均为 0。Node 提示类型剥离仍为实验功能 |
+| Rust 测试 | `ops-core` 43 通过、1 忽略，`ops-ssh` 243 通过，`ops-mcp` 24 通过 | 未复跑 |
+| Tauri `cargo check` | 默认和 `--features custom-protocol` 均通过 | 未复跑 |
+| Chromium 模拟回归 | 26/30 通过，下列 4 项失败 | Chromium 143.0.7499.0 逐项复现，更新本地检查后 4/4 通过，四个进程各退出 0。其余 26 项未复跑 |
+
+**第十二轮 Node 覆盖**　全量 TAP 记录中的审计排序第 14–25 项、磁盘排序第 110–122 项、进程排序第 321–334 项、WSL 与 Docker 第 616–626 项全部通过，分别为 12、13、14、11 项。合计新增 50 项，与前轮 576 项合计 626 项。包括空列表、零匹配、同值和非法数值、2,048 行进程和磁盘、跨页审计、未知发行版状态、完整 ID 搜索及日志控制符。
+
+**四项 Chromium 失败定位**　对照界面改版 `8165e83`、主线组件和实际 DOM，均为旧检查与界面不一致。只修改本工作区 `.local/browser/` 下四个脚本，Git 忽略这些文件。其他环境如仍有旧副本，按下表同步。没有延长超时、跳过演示或关闭原有业务断言。
+
+| 本地脚本 | 复现与改动 | 通过的关键检查 |
+| --- | --- | --- |
+| `check.mjs` | 原第 72 行点击已移除的 `.add` 失败。改点顶栏 `.top button[aria-label="新建连接"]` 并核对对话框标题。截图留在内存中做原有像素和边界检查，不改写 PNG | 1360×860、940×650 两种布局，演示终端、目录导航、第二标签、专注与恢复、新建私钥连接默认不授权 MCP，改用户名撤权及重新授权 |
+| `health-check.mjs` | 原第 67 行预期四个「未检测」，实际按钮均显示「检测」。四行逐个核对可见文字、含「未检测」和入口名的完整 `title` 与 `aria-label`，确认无旧时间和结果状态。改跳板后也核对重置 | 两种尺寸下的单条检测、检测全部、19 ms 耗时、连接被拒绝、时间和最外层跳板。模拟 7 条连接仅传保存的 ID，筛选隐藏项仍检测，峰值并发 4，逐项返回和错误独立 |
+| `jump-check.mjs` | 原第 60 行等待 `.add` 超时。改点同一顶栏新建按钮，核对标题和可见的跳板选择框 | 两种尺寸的新建、排除自身、保存回显、循环和删除保护、多跳占用与解除。模拟指纹预检、逐跳登录、MCP 计数和首次直连确认 |
+| `metrics-check.mjs` | 原第 95 行采样数递增断言失败。`.history-tools span` 现为「本地历史」。改从 `.metrics .history-details > summary > span:not(.grow)` 读取格式完整的采样数，实际展开在线和离线历史后检查工具和清空动作 | 1360×860、940×650、750×520 三档各查 1 小时、24 小时、全部。首档实测 120、396、540 条。通过图形、坐标、悬停、阈值校验、超限与恢复、4 条审计、离线清空和重建、后台采样、损坏与失败重试、迟到回复隔离 |
+
+**折叠区检查**　Chromium 收起 `details` 后，实测 `open=false`、工具区 `checkVisibility()=false`，仍能读到展开前约 255×35 像素的矩形。仅靠 Puppeteer 的矩形判断会误报可见。现展开时检查工具实际可见和布局，收起时同时核对关闭状态与不可见。每种尺寸的采样数仍须满足 1 小时大于 100、随时段扩大严格递增，重建和迟到回复分别核对 1、2、3、170 条。
+
+**额外假数据复核**　用 esbuild 在内存加载主线 `preview.ts` 和相关纯函数，不计入上述 Node 或 Chromium 项数。核对四个演示发行版、容器搜索、空日志、双路日志、空列表与两类 Docker 错误。Web Production 搜 `TiDe` 后进程名和 PID 双向行序与 CSV 一致，两组首名均为 `tide worker`。磁盘默认、总容量升序和搜 `Vd` 后挂载点双向均与 CSV 一致，汇总保持 4 行、2 行高使用率、652 GiB 和 110.75 GiB。166 条虚构事件筛出 165 条，三键双向均核对 80、80、5 条分页、JSON、CSV 和全量汇总。
+
+**文档与范围复核**　README 的 93 处链接、21 张表格和 HANDOFF 的 55 处链接、12 张表格均通过本地目标、锚点与列数检查。4 个 JSON 示例、2 条 JSONL 和复验 shell 语法检查通过。第八轮核对章节和「待核对与修正」段落与 `00ae37c` 逐字一致。`git diff --check` 通过，仅两份根文档有跟踪差异，四个本地检查均由 Git 忽略。
+
+**验收边界**　本次未复跑 Rust、Tauri 或其他 Chromium 项。原生桌面、真实主机与跳板、实际 SSH、PTY、SFTP、远端命令、真实审计与存储、系统剪贴板、下载落盘、表格软件导入、Windows 目标编译与真机、实际 WSL、Docker、独立控制台、打包安装均未验收。
+
+### 第十一轮合并后巡检、UI 自测与主线复验（历史记录）
+
+第十一轮合并后巡检结果由用户提供。UI 自测引用 `8165e83` 的 [README 记录](README.md#界面改版与四套主题)。本次在 `master` 的 `c25eef1` 上使用下方 shell、Node.js 22.14.0 和 npm 10.9.2 离线执行。三次结果分别统计，两组 Chromium 检查不累加。
+
+| 检查 | 第十一轮合并后巡检 | UI 会话自测 | 本次主线复验 |
+| --- | --- | --- | --- |
+| `npm run build` | 通过 | 通过，125 个模块，6 个产物 | 退出码 0。TypeScript 5.8.3 检查与 Vite 6.4.6 默认加载器生产构建通过，125 个模块，6 个产物共 1,001,567 字节 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 576/576 通过 | 51 份脚本，576/576 通过 | 退出码 0。51 份脚本，576/576 通过，失败、取消、跳过和待办均为 0 |
+| Rust 测试 | 300 通过，1 忽略 | 无此项记录 | 未复跑 |
+| Tauri `cargo check` | 默认和 `--features custom-protocol` 均通过 | 无此项记录 | 未复跑 |
+| Chromium 模拟回归 | 30/30 通过 | 14/14 通过，另保存四张主题截图 | 未复跑 |
+
+**UI 会话记录**　Chromium 143 的生产预览和模拟 IPC 检查覆盖设置、分屏、搜索、传输和状态面板等。另检查四套主题刷新恢复、两个分屏实例保留、部分设置导入、异常标识和存储禁用、窄窗列表末项菜单，运行了 `scripts/check-preview.tsx` 临时副本。四张 1440×900 演示截图当时保存在该会话的 `.local/theme-shots/`，未纳入版本控制。
+
+**本次 Node 结果**　按测试名称逐项匹配通过记录。监听端口排序 13/13、systemd 服务排序 13/13、转发规则排序 15/15、主机指纹排序 14/14，共新增 55 项，与第十轮的 521 项合计 576 项。Node 提示类型剥离仍为实验功能。
+
+**额外假数据复核**　以下使用 esbuild 在内存中加载主线函数和组件，独立于上述 576 项。没有启动浏览器或生成测试文件。
+
+- **端口与服务**　取 `preview.ts` 的 Web Production 示例。端口默认、端口降序、范围双向的列表与 CSV 行序一致，端口降序为 `8080, 546, 443, 443, 53, 22`，搜 `worker` 的单行 CSV 保留两个进程。服务状态双向与 CSV 一致，升序先列 `tide-sync.service` 和 `beacon-export.service`。搜「资源同步」匹配 1 项，完整失败占比仍为 17%。
+- **转发与指纹**　虚构同名规则覆盖接入警告、状态缺项、状态读取失败和名称、ID 回退。核对 JSON 行序。用带方括号的 IPv6 和同名连接核对端口 22 在 100 前、完全并列保序、隐藏异常仍计数、两种导出均排除用户名和异常原文。
+- **主题**　模拟 React 钩子、存储与设置 IPC，桌面和演示两种环境、两种基础模式与四个配色组合 16/16 通过。另查缺失、无效、原型属性名与读取异常回退 16/16 通过。核对四套终端颜色选项、六字段 v1 导出、切换与保存失败、部分和跨模式导入、拒绝将 `ink` 或 `jade` 直接填入 v1、重置及本地存储写入失败提示。
+- **第八轮遗留**　用假数据重现上文跨字段代理码元漏报。`Metrics.tsx` 现将历史区收在「历史汇总与导出」内，展开后仍先渲染汇总，读取状态仍由 `!history && !issue` 决定。下方「待核对与修正」仍需处理。
+
+**文档与范围复核**　README 的 82 处链接、18 张表格和 HANDOFF 的 48 处链接、9 张表格均通过本地目标、锚点和列数检查。README 的 4 个 JSON 示例和 2 条 JSONL 均可解析。第八轮的「表单边界」「历史汇总」「待核对与修正」三段与 `c25eef1` 逐字一致。`git diff --check` 通过，改动仅涉及两份根文档。
+
+**本次验收边界**　未复跑 Rust、Tauri 或 Chromium。原生桌面、真实主机与跳板、SSH、实际 PTY 和 SFTP、远程查询与转发、原生存储和审计、系统剪贴板、浏览器或 WebView 下载落盘、电子表格导入、Windows 打包和安装均未验收。
+
+### 第十轮合并后巡检与修复后复验（历史记录）
+
+合并后巡检为用户提供的 `7830e6b` 主线实测。修复后在同一主线工作区使用下方 shell、Node.js 22.14.0、npm 10.9.2 和 HeadlessChrome 143.0.7499.0 复验。
+
+| 检查 | 合并后巡检 | 修复后复验 |
+| --- | --- | --- |
+| `npm run build` | 通过 | 退出码 0。TypeScript 5.8.3 检查和 Vite 6.4.6 默认加载器生产构建通过，转换 121 个模块，6 个产物共 981,057 字节 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 521/521 通过 | 退出码 0。47 份脚本，521/521 通过，失败、取消、跳过和待办均为 0 |
+| Rust 测试 | 300 通过，1 忽略 | 本次未复跑 |
+| Tauri `cargo check` | 默认和 `--features custom-protocol` 两种均通过 | 本次未复跑 |
+| Chromium 模拟回归 | 27/30 通过，容器、网络接口、片段库各失败 1 项 | 原失败的 3 项复验 3/3 通过，三个进程均退出 0。其余 27 项未复跑 |
+
+按测试名称核对第十轮新增的 50 项。容器排序 11/11、接口排序与仅 UP 13/13、片段收藏 14/14、队列排序 12/12。第九轮 471 项加 50 项合计 521 项。
+
+**Chromium 复现与修复**　修复前在现有生产预览中重现三项失败。两个列表在 750×520、刷新失败仍保留旧快照并出现两行错误提示时，面板可用高度都是 340 像素，内容分别为 376 和 349 像素。片段脚本在第一次编辑时超时。修复后两项布局检查都通过深浅主题各 5 种尺寸、模拟刷新失败、重连和迟到回复等检查。片段检查通过演示和模拟 IPC 的新建、编辑、删除、失败重试、两个标签的填入目标与单独回车等断言。
+
+**额外假数据复核**　以下一次性 Chromium 检查独立于上表脚本，使用项目内预览和模拟 IPC，没有新增测试文件。
+
+- **布局**　让模拟时钟快进 6 分钟，同时保留刷新失败提示、陈旧提醒、按状态排序和 2,048 个容器或 1,024 个接口。高度 520，宽度 750、320、640、940、1360。初次压缩后窄栏仍有溢出，继续调整标题和计数区后 10/10 组通过。两个面板在 750×520 下的可用与内容高度均为 340 像素，列表可用高度均为 95 像素。各组按钮中心可点击，宽高均至少 24 像素，列表可用高度均至少 95 像素。
+- **容器和接口**　搜 `fleet:`，点击镜像再按 Enter，列表和 CSV 依次为 `tide-worker`、`beacon-export`。运行中零匹配时排序和下载禁用，计数不变。仅 UP 按地址数升序为 `tunnel0`、`ens3`，CSV 共 4 行数据。搜 `2.11/24` 仍导出 `ens3` 的 3 条地址。零匹配清除后聚焦搜索框，保留排序。链路降序仍把 `UNKNOWN` 放在最后。
+- **片段与传输**　收藏较早的片段，开启优先后验证顺序，搜索零匹配仍按全库原序导出 CSV 和 JSON。重开保留星标，优先开关关闭。改名保留 ID，删除后清理。模拟上传按文件名升序，列表与 CSV 首项均为等待选择的 `README.md`，`sample.csv` 已完成。筛选隐藏冲突仍有提示，清除筛选保留排序，重开恢复队列顺序。
+
+**文档与范围复核**　README 的 61 处链接、HANDOFF 的 40 处链接目标有效，4 个 JSON 示例和 2 条 JSONL 均可解析。已与 `7830e6b` 逐字比对第八轮的「表单边界」「历史汇总」「待核对与修正」三段。`git diff --check` 通过，5 个已跟踪文件均在允许范围内。
+
+**验收边界**　额外导出检查只截取内存中的 Blob。未验收原生桌面、真实主机和跳板、SSH、实际 PTY 和 SFTP、远端采样与命令、原生存储与审计、系统剪贴板、浏览器或 WebView 下载落盘、电子表格导入、打包安装。
+
+### 第九轮合并后巡检与文档复验（历史记录）
+
+「合并后巡检」为用户提供的主线实测。「第九轮复验」在 `master` 的 `9ff4edc` 上使用项目内缓存、Node.js 22.14.0 和 npm 10.9.2 离线执行。
+
+| 检查 | 合并后巡检 | 第九轮复验 |
 | --- | --- | --- |
 | `npm run build` | 通过 | 退出码 0。TypeScript 5.8.3 检查和 Vite 6.4.6 生产构建通过，转换 117 个模块。6 个产物共 973,745 字节，文件名与 SHA-256 摘要同构建前逐项一致 |
 | `node --experimental-strip-types --test scripts/test-*.mjs` | 471/471 通过 | 退出码 0。43 份脚本，471/471 通过，失败、取消、跳过和待办均为 0。Node 提示类型剥离为实验性功能 |
 
 按测试名逐一匹配全量 Node 输出，快捷键帮助 18/18、SFTP 排序与已选汇总 16/16、分屏比例预设 14/14、快照新鲜度 12/12，新增 60/60。此前 411 项加 60 项合计 471 项。主线直接使用默认 Vite 加载器成功，未用单路记录中的 `--configLoader runner`。各路单独构建的 114 个模块不计入主线结果。
 
-**沿用第八轮巡检数字**　下列三项在第九轮合并后巡检和本轮文档复验中均未复跑。
+**沿用第八轮巡检数字**　下列三项在第九轮合并后巡检和第九轮文档复验中均未复跑。
 
 | 检查 | 第八轮合并后巡检（`c8bcfa6`） |
 | --- | --- |
@@ -101,7 +500,7 @@ README 已补充键盘快捷键帮助、SFTP 文件排序与已选汇总、分�
 | Tauri `cargo check` | 默认和 `--features custom-protocol` 两种均通过 |
 | Chromium 模拟回归 | 30/30 通过，未覆盖第九轮新增交互 |
 
-**本轮假数据复核**　另用 esbuild 在内存中加载主线函数、组件和演示数据。以下检查不计入 471 项 Node 测试。
+**第九轮假数据复核**　另用 esbuild 在内存中加载主线函数、组件和演示数据。以下检查不计入 471 项 Node 测试。
 
 - 快捷键分组为 3、3、5、3、4 项。`⌘K` 找到快速连接，`分屏 方向键` 有 2 项，`广播 Esc` 有 1 项，`Cmd+Shift+C` 无匹配，清空后恢复 18 项。
 - Web Production 演示目录 4 个目录、2 个普通文件。只选 `README.md` 为 3,200 / 7,040 字节，显示 45%。三列双向共 6 种排序，清单与表格行序一致。另模拟 `Files` 的 Hook、按钮和临时下载链接，确认大小降序的 CSV 带 BOM，四个目录之后为 `deploy.sh`、`README.md`。两项都勾选后，演示队列仍先收到 `README.md`。
@@ -110,52 +509,159 @@ README 已补充键盘快捷键帮助、SFTP 文件排序与已选汇总、分�
 
 **文档与范围复核**　README 的 60 处链接和 HANDOFF 的 36 处链接目标有效，README 的 4 个 JSON 示例和 2 条 JSONL 均可解析。已与 `9ff4edc` 逐字比对第八轮的两条差异记录和「待核对与修正」段落。`git diff --check` 通过，改动仅涉及两份根文档。
 
-**验收边界**　本轮只用假数据，未安装系统包。未验收浏览器实际交互与布局、原生桌面、真实主机与跳板、SSH、PTY、SFTP、远端采样和查询、原生存储与审计、系统剪贴板、浏览器或 WebView 下载落盘、电子表格导入、打包安装。
+**验收边界**　第九轮只用假数据，未安装系统包。未验收浏览器实际交互与布局、原生桌面、真实主机与跳板、SSH、PTY、SFTP、远端采样和查询、原生存储与审计、系统剪贴板、浏览器或 WebView 下载落盘、电子表格导入、打包安装。
 
 ### 本工作区复验 shell
 
-在新 shell 的项目根执行，`$PWD` 为主线根目录。沿用项目内缓存，复跑构建和 Node 测试。
+在新 shell 的主线根目录执行，`$PWD` 为项目根。沿用项目内已有缓存、临时目录和已安装依赖。以下命令只跑第十八轮主线的生产构建和全量 Node 测试，不启动浏览器。
 
 ```bash
 export PATH="$HOME/workspace/tools/node/bin:$HOME/.cargo/bin:$PATH"
 export RUSTUP_HOME="$HOME/.rustup" RUSTUP_TOOLCHAIN=stable
 export CARGO_HOME="$PWD/.local/cargo" npm_config_cache="$PWD/.local/npm"
-export npm_config_userconfig="$PWD/.local/npmrc" HARBOR_SSH_DATA="$PWD/.local/data"
+export npm_config_userconfig=/dev/null npm_config_globalconfig="$PWD/.local/no-global-npmrc"
+export HARBOR_SSH_DATA="$PWD/.local/data"
 export HOME="$PWD/.local/home" XDG_CONFIG_HOME="$PWD/.local/config" XDG_CACHE_HOME="$PWD/.local/cache"
 export TMPDIR="$PWD/.local/tmp" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export CARGO_BUILD_JOBS=2
 mkdir -p "$HOME" "$CARGO_HOME" "$TMPDIR"
 (
-set -e
+set -eo pipefail
 unset ONLY_MOCK
 export npm_config_offline=true npm_config_logs_max=0 npm_config_update_notifier=false
+export GOMAXPROCS=2 RAYON_NUM_THREADS=2 UV_THREADPOOL_SIZE=2
 npm run build
 node --experimental-strip-types --test scripts/test-*.mjs
 )
 ```
 
+**历史浏览器命令**　第十四轮在构建后单跑 `node scripts/check-services.mjs`。第十二轮在构建后、Node 测试前依次执行 `node .local/browser/check.mjs`、`node .local/browser/health-check.mjs`、`node .local/browser/jump-check.mjs`、`node .local/browser/metrics-check.mjs`。第十轮的三项 Chromium 复验使用 `node scripts/check-containers.mjs`、`node scripts/check-interfaces.mjs`、`node .local/browser/snippets-check.mjs`。这些检查依赖本地浏览器环境和 `dist/`，本轮均未执行。`.local/browser/` 脚本和 Puppeteer、Chromium 依赖未入库。
+
 ## 未完成与下一步第一条指令
 
-**提交状态**　已按指定身份尝试一次 `git commit`，路径仅限 `README.md`、`HANDOFF.md`。Git 元数据目录只读，无法创建 `.git/index.lock`，退出码 128，未重试。HEAD 仍为 `9ff4edc`，两份文档的改动留在工作区，未暂存。
+**提交状态**　恢复工作区写权限并完成实测后，按指定身份仅对三个文件尝试一次 `git commit --only`。Git 元数据仍只读，创建 `.git/index.lock` 失败，退出码 128。未重试，三个文件的改动保留在主线工作区，未暂存。
 
-**下一步第一条指令**　先执行 `git status -sb`，核对 `master` 及两份根文档的提交状态。如果改动仍待提交，在 Git 元数据可写的环境复核差异，只提交这两份文档。第九轮功能已合并，无需重新收取。第十轮四路仍在独立开发，不进入任何其他 worktree。待第十轮合并至主线后，再以届时的主线提交核对各路记录与实现，复跑构建与回归，补齐未覆盖的桌面检查。
+**下一步第一条指令**　在主线根目录执行 `git status -sb`，再用 `git log -1 --oneline` 核对分支和最新提交。第十七轮文档已提交于 `7a00bf5`，第十八轮功能已合并至 `54df241`。如仍有整合差异，先核对 `git diff -- README.md HANDOFF.md scripts/test-shortcuts.mjs`，在 Git 元数据可写的环境只提交这三个文件，排除 `node_modules`、`.local/` 和 `dist/`。
+
+**第十九轮在研**　两路在独立 worktree 开发。不要进入其他 worktree，不改动下列面板及对应的辅助文件、测试和并行记录。待两路合入主线后再对照源码核对行为，复验构建和全量 Node，更新两份根文档。
+
+| 任务 | 功能 | 主要文件 |
+| --- | --- | --- |
+| `metric-gaps` | 指标采样缺口 | `src/Metrics.tsx` 等 |
+| `broadcast-history` | 广播历史 | `src/BroadcastPanel.tsx` 等 |
+
+**Windows 打包**　GitHub Actions 打包 workflow 待用户手动添加。图标源文件 [src-tauri/icons/icon.png.b64](src-tauri/icons/icon.png.b64) 已纳入 Git。第十二轮曾在内存解码后与 PNG 逐字节比对一致。Windows 构建、安装和启动尚未验收。
+
+**后续集成**　最终集成到 qigo 栖构工作台，保持 [`ops-core`、`ops-ssh` 和 `ops-mcp` 模块化](README.md#架构)，保留单独验证核心与运行 stdio 服务的能力。按用户指示继续使用 Codex，Gemini 暂停。
 
 **待核对与修正**　后续允许修改源码时，先给分组和标签的跨字段代理码元情况补回归测试，分别校验原始字段。同步核对历史汇总的面板顺序、同一时段刷新时的导出状态及缩减提示，避免把两种均值混用。
 
-**待桌面验收**　在具备运行库和图形会话的桌面机使用独立假数据，以 `HARBOR_SSH_DATA="$PWD/.local/merge-acceptance" npm run tauri dev` 启动。检查 750×520、320×520、深浅主题、键盘焦点和滚动。重点检查快捷键帮助的输入法与焦点恢复、SFTP 排序与清单、分屏标题遮挡与键盘调节、七处快照提示在隐藏和休眠后的恢复及辅助技术朗读。前轮的侧栏、表单、历史导出和终端统计等仍待验收，见 [README 尚待桌面验收](README.md#尚待桌面验收)。早期连通性记录提到显示「清除筛选」时侧栏在上述尺寸下分别有 14、56 像素的垂直溢出，新增汇总后的布局仍待复核。
+**待桌面验收**　在具备运行库和图形会话的桌面机使用独立假数据，以 `HARBOR_SSH_DATA="$PWD/.local/merge-acceptance" npm run tauri dev` 启动。按 [README 桌面验收清单](README.md#尚待桌面验收)复核第十八轮复测、CSV、历史下拉和输入法，继续核对第十七轮窄窗、滚动、键盘和读屏操作。重点检查快速连接的断开与回车目标、侧栏最后一条收藏和清单、片段部分导入与导出、隐藏无效草稿和连续保存后的计数。
+
+**第十六轮待验**　核对四项的窄窗布局、焦点、清除与刷新。重点比对磁盘分界值、接口计数与地址展开、SFTP 隐藏勾选和实际下载目标、审计跨页明细与全量汇总。
+
+**第十五轮和第十四轮待验**　检查 OpenSSH 预览跨页与确认范围、端口协议和绑定范围、进程状态与排名、WSL/Docker 排序后的日志目标。复核快速连接换序后的操作目标、片段收藏与全库导出、日志分级和陈旧或失败提示、设置隐藏草稿和重启恢复。
+
+**第十三轮待验**　核对连通性复测与 CSV 行序、隐藏发行版后的操作目标、终端组字与折行边界、广播隐藏勾选和断开重连。
+
+**第十二轮待验**　Windows 真机核对 WSL 系统目录、发行版本地化与启动、默认套接字权限、日志驱动、双路输出及独立控制台。核对非 Windows 提示。进程和磁盘测窄窗、四位数计数、陈旧与刷新失败叠加、排序和下载。审计测宽窄表头、同毫秒、取消、未知类别、跨页排序、文件行序与汇总。
+
+**界面改版待验**　检查 750×520、320×520 和宽窗口的顶栏、菜单、折叠区、排序按钮、键盘焦点、滚动和辅助技术朗读。逐项核对四套主题的重启恢复、存储异常、设置导入、分屏与后台终端同步，以及第十一轮四个列表的刷新、空态、日志返回、隐藏异常、状态不可用和文件实际行序。
+
+**前轮待验**　继续检查容器与接口的排序及失败提示、仅 UP 与多地址导出、片段收藏跨重启和存储异常、队列冲突、快捷键帮助、SFTP 排序与清单、分屏标题与键盘调节、七处快照提示在隐藏和休眠后的恢复。侧栏、表单、历史导出和终端统计等见 [README 尚待桌面验收](README.md#尚待桌面验收)。早期连通性记录提到显示「清除筛选」时侧栏在 750×520、320×520 下分别有 14、56 像素的垂直溢出，重排后的原生布局仍待复核。
 
 **待授权验收**　仅另获明确授权后，在隔离主机核实直连和多级跳板、真实 PTY 的回溯与输入隔离、窗口调整时的行列、多标签采样、趋势缩减和告警恢复、SFTP 目录与传输，以及其他远端巡检和转发功能。外部 AI 客户端、打包和安装也未验收。
 
 ## 关键约束与已排雷结论
 
-- **工作范围**　只在本项目主线操作，不触碰其他 worktree。遵守根目录 `AGENTS.md`，不读凭据或配置目录，不把真实密钥写入代码、日志、文档或测试。只用假数据和项目内临时目录，不连真实主机，不安装系统包。本轮只允许修改 `README.md`、`HANDOFF.md`。
+- **工作范围**　只在本项目主线操作，不触碰其他 worktree。遵守根目录 `AGENTS.md`，不读凭据或配置目录，不把真实密钥写入代码、日志、文档或测试。只用假数据和项目内临时目录，不连真实主机或数据库，不安装系统包。本轮仅改 `README.md`、`HANDOFF.md`、`scripts/test-shortcuts.mjs`，未改 `style.css`、`themes.css`、第十九轮两路文件、其他源码或检查脚本。共享机器只跑授权范围内的验证。
+
+### 第十七轮筛选口径
+
+- **快速连接**　范围默认「全部连接」，另有「收藏」「已打开」「最近使用过」。同一已保存连接可计入多个范围，多标签只算一次，断开和未保存的 ID 不计入已打开。`Number.isFinite(lastUsedAt)` 接受 0、负数和未来时间，不转换字符串。改条件或排序选首项，切范围、分组和排序聚焦搜索框。零匹配禁用排序，回车无操作。范围和分组可分别清除，保留另一项、关键词及排序。重开重置。
+- **侧栏**　全部、收藏、经跳板、MCP 已授权均按全库计数。非空 `jumpProfileId` 即使失效也计入，仅看 `mcp` 保存开关统计授权。关键词去首尾空白，在名称、空格和 `address(p)` 拼成的文本中忽略大小写连续匹配。分组和标签精确匹配，按全库默认排名首次出现顺序列出。续组共享计数和折叠状态。零匹配仍能一次清除四项并展开各组。空库禁用清单。
+- **个人片段**　说明按 `trim()` 分有无，统计包括同名行。仅示例匹配时禁用个人排序。切回「全部」保留关键词，零匹配时「清除筛选」重置两项并聚焦。新建或编辑成功、导入至少一条后重置筛选，取消或删除保留筛选。排序和收藏优先均保留到本次关闭。非空库即使零匹配仍按完整库序导出。
+- **设置**　「只看已修改」默认关闭。比较实际配色、字体、光标样式、闪烁布尔值和经 `Number` 转换的字号、回溯。无效值计入已修改，隐藏后仍显示错误，暂停导入并阻止写入无效草稿。数字输入延迟 400 毫秒，写入串行，失败保留原基准。总修改数独立于关键词。关闭开关保留词，清除筛选同时清空词、关闭开关并聚焦。退出预览或重置确认保留筛选，重开恢复默认。
+
+### 第十六轮筛选口径
+
+- **磁盘**　按 `df` 返回的 `usePercent` 整数分高 90–100、中 70–89、低 0–69。缺失、字符串、小数、非有限数和越界值归未知，全部包含未知。只有高档高亮，未知不画容量条，CSV 仍用原值加 `%`。不从容量反推，不联动根磁盘告警。完整快照逐挂载点统计，搜索只查挂载点或来源，叠加分级再排序。零匹配禁用排序与 CSV，可一起清除分级和搜索。
+- **接口**　全部、有 IPv4、有 IPv6、双栈、无地址按两组地址数组判断。双栈同时计入有 IPv4、有 IPv6、双栈三个选项，无地址要求两组都空。下拉框按接口计，顶部两族按地址条目计。仅 UP 依据管理标志，独立于 `operState`。搜索查接口名、MAC 和两族全部带前缀地址，三个条件在同一接口取交集。CSV 按匹配接口顺序先 IPv4 后 IPv6 展开全部地址，无地址保留一行。零匹配禁用 CSV，有快照仍能排序，可逐项或全部清除。
+- **两项快照**　搜索都去首尾空白、忽略大小写、按单字段连续字面匹配。条件变化回顶部，清除按钮聚焦搜索框并保留排序。刷新中及失败后仍可使用上次成功快照。隐藏保留，按会话隔离，断开销毁。
+- **SFTP**　文件名搜索与路径提交分开。名称按连续字面匹配，忽略大小写和首尾空白，与全部、目录、普通文件、其他取交集。未知类型按 `other` 处理。计数、总字节、最大文件、已选占比均基于完整已加载目录，截断只计返回项。四列清单跟随排序后的全部匹配行，含未勾选项。空目录或零匹配禁用排序和清单，读取中禁用清单，失败后可导出旧目录的匹配项。清除条件保留路径草稿、勾选和排序并聚焦名称框。
+- **勾选与传输**　全选和取消全选覆盖已加载的全部普通文件。表头批量下载按钮显示总已选数及非零的隐藏数，零匹配也按完整目录原序下载全部已选普通文件。单行只下载该行。下载选择取消保留勾选，下载成功入队后清空。刷新与切目录沿用筛选和排序，手动读取成功清空勾选，上传后后台刷新只保留同名普通文件，面板重新挂载恢复默认。队列九列 CSV 独立。
+- **审计**　来源缺省或 `all` 即全部。只有 `source === 'mcp'` 归 MCP，其余含未知值按桌面端显示、统计和筛选，明细保留原始字段。来源与操作类别独立，动作菜单按类别生成。六项条件取交集后稳定排序，每页 80 条，JSON 和 CSV 覆盖全部匹配页。切换来源更新筛选时刻并回首页顶部，清除筛选重置六项并保留排序。刷新沿用条件和排序，读取失败清掉快照。零匹配禁用排序和明细下载，已加载快照非空时仍可导出全量汇总。清空日志仍涉及隐藏事件。
+
+### 第十五轮排序与筛选口径
+
+- **OpenSSH 预览**　完整预览先按状态与警告取交集，再按原序、最终别名、主机地址或状态排序，最后分页。名称和主机用 `Intl.Collator('zh-CN',{numeric:true,sensitivity:'accent'})`，空值和异常值双向稳定置尾。排序只改匹配副本，单选仍传原始下标，隐藏行仍参与全选和确认。七列 CSV 覆盖全部匹配页并跟随当前排序，文件提示不进筛选或导出。
+- **监听端口**　协议分 `tcp`、`udp` 和意外值「其他」，范围由 `addressScope` 分为不限、全部地址、仅本机和其他。协议、范围和连续字面关键词取同一套接字交集，关键词只查端口、地址和可见进程名。完整快照逐套接字计数，重复端点不合并，其他协议不污染 TCP/UDP 暴露面。筛选后的数组供端口排序和 CSV，共六列。刷新失败保留旧快照和条件，清除单项不影响另外两项。
+- **进程状态**　只读 `STAT` 首字符，R、S、D、Z、T/t 分别归运行、睡眠、不可中断、僵尸、停止，其余归其他。计数先按完整快照逐行累加，状态与名称、用户或 PID 的连续字面关键词取交集。排名、四键排序和九列 CSV 只用匹配集，状态切换回顶，零匹配可清除条件，刷新失败仍保留旧快照。
+- **WSL/Docker 排序**　默认沿用筛选返回的运行中优先、名称自然序和完整 ID 顺序。名称、完整镜像或 Docker state 选键后升序，再点同键反转。状态升序为 running、restarting、paused、created、exited、removing、dead，未知非空状态在已知状态后自然排序，空值置尾。同值稳定保留输入顺序，排序不改变计数、日志对象、完整 ID 或本机查询。
+- **隔离**　四项都只在前端内存中处理，不因筛选或排序发起额外查询，不写设置、备份或审计，不新增 MCP 权限。
+
+### 第十四轮排序与筛选口径
+
+- **两项排序**　仅排列筛选后的匹配项。首次选键或换键升序，同键反转。名称与组名按原文用 `Intl.Collator('zh-CN',{numeric:true})` 比较，数字段按数值排。两方向的并列均保留输入顺序，换键时重新取原匹配序。无匹配项禁用排序，关闭重开恢复初始状态。
+- **快速连接**　默认沿用 `ranked`，收藏在前，收藏和未收藏各自按最近使用时间降序，同时间按名称升序。显式按名称或分组排序时收藏只影响并列次序。只有分组排序将空、缺失、纯空白组双向置尾，自定义「未分组」照常比较。精确分组、多词搜索、清除分组都保留排序。「默认」只恢复顺序。换序后选中首项并聚焦搜索框。全量五项汇总、分组选项、侧栏和清单不跟随换序。
+- **个人片段**　初次按 `updatedAt` 降序，保存移到库首，成功导入项倒序前置。搜索后按名称或命令长度排，长度按 Unicode 码点计，含首尾空格，组合序列逐码点计。开启收藏优先时，最后按 ID 判断收藏状态，稳定分组让收藏在前。关闭收藏优先恢复当前排序，「原序」保留搜索和收藏优先。仅命中内置示例时也禁用个人排序。内置示例单独保序。六项汇总、有效收藏数、导入查重、JSON 和三列目录 CSV 都用完整个人库，导出按库序。
+- **服务日志分级**　后端仅提供时间戳和消息。`journalLines` 加 ISO UTC 前缀和空格，`journalLevel` 去掉前缀和前导空白后识别开头的 `ERROR`、`WARN` / `WARNING`、`INFO`、`DEBUG`，忽略大小写。支持方括号内留白。裸标记后只接受行尾、空白、冒号、分号、竖线、连字符、短或长破折号。其他行归未知，包含正文中间的标记、相似前缀、数字和 `TRACE`。不推断远端优先级。若改时间格式或分隔符，同步检查识别与 CSV 分列。
+- **服务日志范围**　级别初始全选，选中集合与整行关键词取交集。关键词可匹配 UTC 时间或正文，去首尾空白、忽略大小写、连续字面匹配。计数和重复统计取完整成功快照。复制、TXT、CSV 都用交集，保留重复和原序，不加级别列。全不选或无匹配时禁用复制与导出。刷新及切换行数保留条件，刷新失败仍取旧快照。切换视图或标签保留，返回服务列表再开重置。窄窗检查保留控件命中、最小 24 像素和列表至少 90 像素的要求。
+- **设置项**　按预览标题原序，在标题、说明或单个关键词（含字段和选项）中连续查找，忽略大小写及首尾空白，保留内部空格。每项完整显示，不拼字段、不拆词，不搜索草稿或生效值。空白全显，清除后聚焦。隐藏不取消排队保存，错误仍可见，无效草稿仍阻止导入。零匹配不改变示例与底部操作。导出取生效六项，预览看全部差异，确认导入和重置作用于整份。预览或重置返回保留查询，关闭重开清空。
+- **隔离**　四项排序或筛选只在前端内存中生效，不因切换条件发起连接、读取日志、填入命令或写设置。无新增 IPC、持久化、审计或 MCP 权限。
+
+### 第十三轮排序、筛选与搜索口径
+
+- **连通性范围**　按 `index.values()` 取全部已保存连接的 `done` 结果，排队和复测中的旧结果不参与列表、汇总或 CSV。无回复归未知，有回复但建连失败归不可达。占比分母是全部已完成数。状态筛选与连接名、目标端点、入口名或错误摘要搜索取交集。九列 CSV 保留目标地址和端口，跳板延迟对应最外层入口。排序不改侧栏、检测队列、汇总或导出字段。
+- **连通性排序**　原序为连接索引顺序。首次或换键升序，同键反转，主键并列和末尾组均稳定保序。延迟只接受非负安全整数毫秒，0 和不可达耗时有效，无回复、缺失和非法值双向置尾。名称按 `zh-CN` 自然顺序比较数字段，未知状态也可按名称排，空白或缺失名称置尾。状态升序为可达、不可达、未知，降序只交换前两组。改筛选或排序回顶部并清除下载失败提示。清除筛选和新回复保留排序，原序保留筛选。零匹配禁用排序和下载，重开重置。
+- **WSL 目标**　发行版只搜名称，保留列举顺序。筛选不改 `current`，即使零匹配，右栏容器、日志和独立终端仍指向标题中的发行版。刷新发行版按完整列表保留仍存在的手动选择，否则取默认或首项。左侧关键词保留，切换或刷新发行版重建右栏，容器条件、列表和日志重置。刷新容器、日志返回保留容器条件。
+- **WSL 容器**　按完整快照的 `state` 精确计数。`running` 运行中，`exited` 已停止（行内「已退出」），其余含暂停、重启和未知均为其他。健康和 `status` 说明不参与分组。状态与单字段连续子串搜索取交集，仍可搜完整 ID 片段、端口和状态说明。两处搜索忽略大小写和首尾空白，标题显示匹配数 / 总数。全部只清状态，各清除按钮只清相应关键词。区分无数据和无匹配。
+- **全词边界**　`findMatches(term, query, sensitive=false, wholeWord=false)` 保留原三参数调用。Aa 控制 Unicode 大小写匹配，全词独立检查整段字面命中两侧，任一侧为 `[A-Za-z0-9_]` 即排除，中文不分词。软折行拼回逻辑行，跳过双宽占位格，硬换行断开。拒绝候选时从起点前进一个 Unicode 码点继续，接受后不重叠。行数仍按起点所在物理行去重。
+- **搜索状态**　改词回首项，切换任一开关保留序号，超出范围取末项，扩大范围不恢复旧序号。零匹配后再命中从首项开始。切换或跳转后聚焦搜索框，起点在视口外才滚动。组字期间暂存草稿、禁用两个开关，提交后更新。活动缓冲区切换时刷新，写入约 150 毫秒合并刷新。关闭或换活动会话丢弃关键词和两个开关，不重建终端。
+- **广播筛选**　仅草稿按空白分词，每词须在同一标签的名称或显示登录地址中连续命中，忽略大小写。可选按全部在线会话计，可见按匹配行 / 全部标签计，包含禁用行及滚动区外的匹配项。已选取全部勾选的在线会话，隐藏已选只数其中被筛选隐藏的目标。全选、反选、清空只改匹配的在线会话，按会话 ID 操作。无可操作项时三键禁用，已全选禁用全选，无可见勾选禁用清空。
+- **广播确认**　换词和清除筛选均保留勾选。**即使零匹配，隐藏的已选在线目标也会进入核对和发送名单。** 按完整标签顺序核对，取消核对保留草稿与筛选。确认前断开即剔除，核对中断开退回编辑，重连不继承。确认后沿用原名单、发送锁、逐项结果、入队成功率与整批报告。
+- **隔离**　上述排序、搜索、筛选与勾选只在前端内存中处理，不触发检测、读取容器或发送终端输入，不新增 IPC、审计、持久化或 MCP 权限。
+
+### 第十二轮本机 WSL 与三项排序口径
+
+- **入口与平台**　`App.tsx` 的底栏 WSL 按钮打开独立对话框，小窗显示方盒图标，无需 SSH。保留 `./WslDocker.jsx` 显式导入，避免大小写不敏感的文件系统把组件解析成 `wslDocker.ts`。仅 Windows 桌面执行本机命令，其他桌面系统提示不支持，浏览器仅模拟。右栏远端容器面板和 MCP 四工具保持独立。
+- **发行版与容器**　`list_wsl_distros` 从系统目录调用 `wsl.exe --list --verbose`，支持 UTF-16LE、UTF-8、英中表头、WSL 1/2。按仍存在的手动选择、星号默认、首项的顺序选择。仅明确识别为运行中才自动查询 Docker。停止或未知时手动读取或进入终端可能启动发行版，状态以最近一次列举为准。换发行版清空搜索、列表与日志，忽略旧回复。容器运行中优先，再按英语自然名称、完整 ID 升序。搜索在单个字段中连续匹配名称、镜像、端口、完整 ID、状态原文或中文名、说明。日志返回保留搜索，读取刷新失败不保留旧结果。
+- **命令与限额**　`list_wsl_containers` 和 `read_wsl_logs` 通过 `-d` 和 `--exec` 直接启动 Docker，固定 `unix:///var/run/docker.sock`。列表为 `ps --all --no-trunc` 六个制表符分隔字段，空端口有效。日志只取 `logs --tail 100` 加 64 位小写十六进制 ID。无自由命令、主机或行数。发行版名最多 128 个字符，首字符限 ASCII 字母、数字或支持的汉字，另允许内部单空格及点、连字符、下划线。最多 256 个发行版、2,048 个容器，歧义、重复或非法行整批拒绝。读取约 15 秒超时，两路合计限 512 KiB，非零退出不回显诊断。
+- **本机日志与终端**　成功日志分 stdout 和 stderr 纯文本显示，不推断合并顺序。坏 UTF-8 有损转换，统一换行、清除颜色序列、替换控制符，保留制表符。`open_wsl_terminal` 用 `CREATE_NEW_CONSOLE` 发起 `wsl.exe -d <发行版>`，不附命令，回执不能保证交互 shell 就绪。面板不向 SSH PTY 写入、不持久化、不记审计，不提供容器管理操作。日志仍可能含敏感内容。
+- **进程和磁盘共用边界**　首次成功前不显示排序、CSV 禁用。空列表或零匹配禁用四键和 CSV，保留当前选择。搜索后重排副本，切换排序回到顶部。箭头与辅助名称指示方向，悬停提示下次操作。刷新中或失败后能继续使用旧快照。隐藏保留、按会话隔离、断开销毁。异常数值置尾是排序函数的防御性处理，桌面快照仍严格校验。三项排序都不新增查询、审计、设置或 MCP 权限。
+- **进程**　初始 CPU 降序，切到 CPU、内存从降序开始，PID、进程名从升序开始，同键反转。CPU 为生命周期平均值，可超过 100%。只有合法内存百分比相同时才同向比较原始 RSS KiB。名称取完整 `comm`，英语自然顺序忽略大小写、区分重音。无效比较数值双向置尾，并列固定 PID 数字升序，完全相等保序。九列 CSV 与表格同序。CPU 和内存两组前三只随匹配集变化。
+- **磁盘**　使用率默认和切回时按 `df` 整数百分比降序，其余三键先升序。总容量、可用空间比较原始 KiB，0 可用有效。挂载点按 UTF-16 码元区分大小写。同键只反转主键，并列按挂载点升序，完全相等保序。总容量非正或非安全整数时四键均置尾。使用率须为 0–100 的整数，可用空间须为 0 至总容量的安全整数，对应键非法值双向置尾，尾组仍按挂载点升序。六列 CSV 跟随匹配行，完整快照按挂载点累计总量并统计 ≥90% 的行。
+- **审计**　默认取读取原序。先取筛选交集（第十六轮起含来源共六项），再稳定排序，最后每页 80 条。首次或换键升序，同键反转。时间按 Unix 毫秒，整数范围 0 至 8,640,000,000,000,000，界面遇到无效值显示「无效时间」，时间双向置尾。类别按 15 项菜单顺序，未知归其他，降序时其他在前。结果升序为成功（含恢复）、失败（含超限）、取消，降序反转。同组保留原序，重复项逐条保留。排序不更新筛选时刻。改筛选、刷新成功或换序回首页顶部，清除筛选与刷新保留排序，关闭重开重置。读取中或零匹配禁用排序和明细下载。15 字段明细 JSON、CSV 取全部匹配页，四列汇总 CSV 和成功率仍用完整快照。
+
+### 第十一轮排序与主题口径
+
+- **共用操作**　先筛选，显式排序只重排匹配副本。首次和换键升序，再点同键反转主键，完全并列保序。切换排序回到顶部，箭头与无障碍名称标当前方向。恢复按钮只清排序，筛选变化和刷新保留排序。零匹配或空列表禁用排序与下载。列表和下载共用全部匹配行，排序不改变全量统计、写入保护、IPC、审计、存储或 MCP 权限。
+- **监听端口**　「默认」取 `portList` 顺序，TCP、UDP 分组，组内按端口数字、地址原文、可见进程 PID 和名称升序。端口键跨协议比较数值，协议升序为 TCP → UDP。范围复用 `addressScope`，升序为全部地址 → 仅本机 → 其他，降序只交换前两组，指定非回环及无法识别地址始终最后。并列固定按协议、端口、原地址升序，重复端点保留默认进程次序。完整计数逐套接字，六列 CSV 跟随列表，PID 和用途不参与搜索。
+- **systemd 服务**　「默认」为最近成功快照原序。完整单元名按英语自然顺序比较数字段，忽略大小写、区分重音，自然序相同再按原文升序。状态升序为失败 → 已停止 → 运行中 → 其他，降序反转四组。组内单元名始终自然升序，`load` 不影响顺序。参与反转的其他项为 `active` 且 `sub` 非 `running` 的服务及 `activating`、`deactivating`、`reloading`。未知或空活动状态仍归其他，按状态排序时始终在四组之后。失败占比分母取完整快照，五列 CSV 保留状态原值。
+- **快照与日志**　端口和服务各按在线会话 ID 保留条件，隐藏保留，断开销毁。无成功快照时不显示排序，刷新中或失败可继续排序和下载旧结果。服务刷新中禁用日志入口，查看仍传原单元名，返回保留搜索、筛选与排序，不重排日志。
+- **转发规则**　「默认」取当前连接合并顺序，同 ID 活动快照在原位替换，新活动行追加。名称按原始 UTF-16 码元区分大小写，保留空白，数字按文本。类型升序为本地 → 远程 → 动态，状态为运行中 → 启动中 → 已停止 → 出错。未知值在对应排序中始终置尾，并列固定按名称、规则 ID 升序。快照可用时缺项归已停止，警告或停止原因不改分组。读取状态失败时指定状态零匹配，全部状态下按状态排序均视为未知。轮询不重置滚动。JSON 不含运行状态和排序选项，启停、冲突校验不按显示位置取对象。
+- **主机指纹**　「原序」取完整索引 `index.values()` 的匹配顺序。连接名和整段登录地址按 `zh-CN` 数字段自然排序，含用户名或「待填用户名」、IPv6 方括号和端口。固定状态只看本连接，升序为已固定 → 未固定 → 格式异常，降序反转。防御性未知值双向置尾，面板仍只有三类。地址或状态并列按连接名升序，同名保序，不按 ID 排。读取中或失败禁用排序和下载，完整索引决定计数、跳板链和异常写入锁。五字段 JSON 和 CSV 不含用户名或异常原文。指纹和转发面板关闭重开均重置筛选与排序。
+- **工作区**　顶栏三个面板开关的可见文字为连接、文件、监控，提示与无障碍名称为服务器面板、文件面板、状态面板。宽度 ≥1300 像素显示文字，≤980 像素隐藏底栏主题入口，≤749 像素进入紧凑模式，≤539 像素侧栏浮在终端上。连接清单、目录汇总、历史汇总与导出初始收起，目录排序和清单按钮仍可用。
+- **主题兼容**　深海蓝 `dark`、曜石黑 `ink` 对应基础值 `dark`，晴空白 `light`、竹青绿 `jade` 对应 `light`。桌面 `localStorage` 键 `harbor-ssh.palette`、演示键 `harbor-ssh.demo.palette` 各只记一个标识。桌面加载时标识须有效且与文件深浅色一致，否则按基础值回退深海蓝或晴空白。演示加载时可沿用任一有效配色，其余应用偏好刷新重置。读取本地配色异常也回退，写入异常提示只在当前窗口生效。
+- **生效与导入**　`settings.json`、设置 IPC 与 v1 设置 JSON 仍用六项，`theme` 只允许 `dark` 或 `light`。导入缺省或同模式沿用当前配色，切换模式使用该模式基础配色，恢复默认回到深海蓝。应用设置保存成功后才切换并尝试记忆配色。更新根元素 `data-theme`、浏览器主题色和全部窗格的 xterm 选项，包括前景、背景、光标、选区及 ANSI 色。新标签取同一配色，不将主题加入创建终端的 effect 依赖。
+
+### 第十轮功能口径
+
+- **共用规则**　容器、接口和队列先筛选再排序，主动排序只重排匹配行的副本。首次选择和换键均升序，再点同一键反转，恢复按钮保留筛选。列表和 CSV 共用同一数组，完整汇总不受影响。容器和接口按在线会话 ID 保留搜索、筛选和排序，隐藏不清除，断开销毁。刷新中或失败仍能使用上次成功的结果。切换条件回到列表顶部。
+- **容器**　默认由 `containerList` 将运行中排在前面，其余合为一组，组内按小写名称字典序、短 ID 升序。显式名称和完整镜像使用英语 `Intl.Collator`，按数字段自然排序，忽略大小写、区分重音。状态按 `running → restarting → paused → created → exited → removing → dead`，降序反转，未知值始终最后。按 `state` 排序，`group` 负责筛选计数，`status` 为状态说明，不参与排序。主键并列固定按名称自然升序再按短 ID 文本升序。空快照或零匹配禁用排序与七列 CSV。
+- **接口**　默认快照原序。第十六轮起，地址族与仅 UP、关键词取交集。仅 UP 按管理标志 `up` 判断，链路为 DOWN、UNKNOWN 或无地址也可能通过。徽标、UP 计数和 CSV 状态列同口径。零匹配时可单独清除条件。「清除全部筛选」关闭仅 UP、恢复全部地址族并清空搜索，聚焦输入框，保留排序。无匹配时禁用 CSV，排序仍可切换。
+- **接口排序和导出**　名称按原文 UTF-16 码元区分大小写。链路按 `operState` 的 `UP → DOWN → NOTPRESENT → LOWERLAYERDOWN → TESTING → DORMANT` 排序，降序反转，UNKNOWN 和未识别值始终最后。地址数为 IPv4 加 IPv6 条目数，无地址计 0。链路或地址数并列时始终按名称升序。匹配数按接口计，七列 CSV 对每个匹配接口依次展开全部 IPv4、IPv6，组内保序，无地址保留一行。
+- **片段**　仅个人片段可收藏，按 ID 区分，同名独立，编辑保留，新建或导入不继承旧星标。「收藏共」按全库有效 ID 计。每次打开「收藏优先」默认关闭，开启后只把命中的个人片段按收藏、未收藏稳定分组。内置示例、导入查重、全库六项汇总和导出顺序不变。三列 CSV 与 JSON 均无 ID、更新时间和收藏标记，只有 JSON 含命令原文。
+- **收藏存储**　浏览器或 WebView 的 `localStorage` 键 `harbor-ssh.snippet-favorites.v1` 仅存 ID 字符串数组。非数组或坏 JSON 按空集合，重复、空白及非字符串项忽略。成功加载、增删改及导入成功项更新全库后清理失效 ID。读取中和读取失败不清理，不显示计数和开关。存储读写异常时提示仅本次打开有效，读取异常不覆盖旧值。演示刷新后下一次成功加载空库会清理旧收藏。
+- **传输排序**　默认按当前队列快照原序。文件名只比源名，UTF-16 码元区分大小写。总大小只排有限正数，零字节、无效和未知同属末尾组，汇总和 CSV 仍保留已知的 0。进度直接看 `progress.percent`，保留 0%、99%、100%，缺失、非有限或超出 0–100 的值均排最后。状态升序为传输中、等待、已完成、失败、已取消，冲突归等待。降序不改变末尾组位置，并列始终按源名、任务 ID 升序。
+- **队列操作与隔离**　空队列或零匹配禁用排序和九列 CSV。清除筛选保留排序，轮询更新后沿用当前排序，收起重开重置两者。执行、首项冲突、取消与重试、两种清除、底栏和总进度仍依据原队列。四项新增操作不增加 IPC、审计或 MCP 权限，除星标 ID 外不新增持久化。
 
 ### 第九轮功能口径
 
 - **快捷键帮助**　顶栏键盘按钮无需终端。窗口捕获阶段要求 `key === '/'`，Ctrl、Meta 恰选一个，无 Alt、Shift。跳过已阻止、长按重复、组字和键码 229。事件目标或当前焦点任一属于输入框、下拉框、可编辑区、文本框角色或终端输入区时不拦截。已有对话框（含独立的连通性汇总）、核对指纹、导入导出配置期间不打开。帮助打开后聚焦筛选框，阻断终端普通输入和 Ctrl/Cmd+K、Ctrl/Cmd+F。Esc 或关闭按钮通过原生对话框还原焦点。
 - **清单与查找**　按工作区、快速连接、终端与搜索、分屏分隔条、对话框列 5 组 18 项，按动作和场景计数。忽略大小写，空白分词后在分组、操作、条件和按键中取交集，保序。Mac 的 `Mod` 显示 Cmd，其他平台显示 Ctrl，两种及 ⌘ 都可查。终端复制仍要求有选区和 Ctrl+Shift+物理 C 键。无匹配给提示，重开清空查询。修改实际处理器时同步核对清单和源码断言。
 - **SFTP 排序**　`Files` 初始原序，名称、大小、修改时间首次和换列升序，重复点击反转，原序按钮恢复。切目录、刷新沿用排序，重新挂载重置。主动排序始终目录优先，名称按 UTF-16 码元区分大小写，大小仅比较普通文件非负整数字节，时间按有效 Unix 秒（含 0 和日期范围内的负数）。数值同值按名称升序，仍同名保留原序。缺失或无效值始终在各组末尾按名称升序。
-- **已选与清单**　只精确匹配当前普通文件名。勾选字节除以已加载普通文件总字节，用 `BigInt` 四舍五入到整数百分比。零分母为 0%，零字节照计个数，未选只提示「尚未勾选文件」。截断时只计已显示项。桌面缺长度已填 0，前端直接收到非法长度则表格显示「—」，汇总和清单按 0 处理。第七轮四列 CSV 改按表格排序导出全部已加载项。并列最大取原序首项，批量下载沿用原序，队列九列 CSV 不变。手动刷新或切目录成功清空勾选，上传后的后台刷新保留仍匹配的项。
+- **已选与清单**　只精确匹配当前普通文件名。勾选字节除以已加载普通文件总字节，用 `BigInt` 四舍五入到整数百分比。零分母为 0%，零字节照计个数，未选只提示「尚未勾选文件」。截断时只计已加载项，含筛选隐藏项。桌面缺长度已填 0，前端直接收到非法长度则表格显示「—」，汇总和清单按 0 处理。四列清单自第九轮起跟随表格排序，自第十六轮起只导出匹配项。并列最大取原序首项，批量下载沿用原序，队列九列 CSV 不变。手动刷新或切目录成功清空勾选，上传后的后台刷新保留仍匹配的项。
 - **分屏预设**　仅分屏显示 `3:7`、`1:2`、`1:1`、`2:1`、`7:3`，始终按左 / 右或上 / 下。与拖动共用 `splitGeometry`，扣除 10 像素分隔条。非紧凑且终端宽 ≥610 像素时并排，每格宽 ≥300 像素，否则堆叠，每格高 ≥124 像素。未测量或仅够最小尺寸时平分。标题和 `aria-valuetext` 先将第一格实际百分比四舍五入到一位小数，第二格取补数。按未舍入值找最近档，容差含 ±0.5 个百分点，等距取小档，不吸附，不选中受限档。
 - **比例和焦点**　提示列明方向、实际可达百分比和受限原因。点击预设后在内存中记住当前能达到的比例，焦点移到分隔条，活动窗格不变。对应方向键每次调 5 个百分点，Home、End 到允许的两端。单纯缩放不覆盖偏好，切换活动窗格不交换比例。复用会话 key 和原 PTY 行列同步。布局依赖 27 像素标题和 32 像素内容顶部间距，堆叠时终端区宽度不足 500 像素会把读数移到上格。
 - **快照新鲜度**　系统服务、进程、容器、端口、磁盘、网络和服务日志按本机成功接收时刻计时。保留本地时分秒、悬停日期时间与 ISO 时间。同日不足 1 秒显示「刚刚」，之后按整秒、整分钟、整小时向下取整。跨本机午夜显示快照日期，回拨时年龄最低为零，日期非法显示「最后刷新时间未知」。按实际毫秒差分级，小于 60,000 为新鲜，60,000–300,000 含两端为一般，大于 300,000 才提示手动刷新。
@@ -176,10 +682,10 @@ node --experimental-strip-types --test scripts/test-*.mjs
 
 - **审计汇总**　`auditSummary(snapshot.events, auditCategories)` 与筛选、翻页和宽窄视图无关，重复事件逐条计数。沿用 `auditResult`，仅 `sftp` 的 `cancelUpload`、`cancelDownload` 归取消，仍计入总数、来源与类别。其余按 `success` 分类，指标恢复算成功、超限算失败。成功率及各组占比均除以已加载总数，独立四舍五入到整数，空分母为 0%。来源按 `source` 区分桌面端与 MCP，类别按标签表顺序，未知值归「其他」。
 - **审计导出**　界面只列非零类别。`harbor-audit-summary-YYYY-MM-DD.csv` 按总计、结果、来源、类别写 `维度,名称,数量,占比`，保留成功、失败、两个来源和 15 个已知类别的零值。「取消」与「其他」按需追加。仅输出固定标签和统计，不写任何逐条字段。读取中、失败或零记录禁用。零匹配且快照非空时仍可导出汇总。原 JSON 和 CSV 只取跨页匹配明细，零匹配禁用。
-- **终端搜索**　`searchSummary` 依赖 `findMatches` 的有序单元格起点。行号为 `Math.floor(start / cols) + 1`，从活动缓冲区保留的第一行算起。相邻同一行起点去重，软折行单独编号，跨折行只计起点。总匹配数仍按项计。「首」「末」传下标 0 和 `count - 1` 给 `jump`，视口外才滚动，焦点回搜索框。上下与 Enter、Shift+Enter 仍回绕。空查询和无匹配都禁用四键。关键词或 Aa 变化回到首项，新输出合并刷新并限制显示序号，滚动只更新可见高亮。搜索条内容宽度 ≤600 像素时统计换到第二行，实际布局待验。统计只含数字，不保存文本。
+- **终端搜索**　`searchSummary` 依赖 `findMatches` 的有序单元格起点。行号为 `Math.floor(start / cols) + 1`，从活动缓冲区保留的第一行算起。相邻同一行起点去重，软折行单独编号，跨折行只计起点。总匹配数仍按项计。「首」「末」传下标 0 和 `count - 1` 给 `jump`，视口外才滚动，焦点回搜索框。上下与 Enter、Shift+Enter 仍回绕。空查询和无匹配都禁用四键。改词回到首项。自第十三轮起，切换 Aa 或全词保留序号，越界时移到末项。新输出合并刷新并限制显示序号，滚动只更新可见高亮。搜索条内容宽度 ≤600 像素时统计换到第二行，实际布局待验。统计只含数字，不保存文本。
 - **阈值草稿**　`LimitDialog` 从 `metric_thresholds` 读取全局值，汇总和下载始终取当前草稿。最低和最高只看启用项，按 CPU、内存、磁盘列全并列项，同值合并。启用项非法时保留计数并隐藏极值，关闭非法项恢复 90%。三项均须为布尔开关和 1–100 的整数百分比，含禁用项。全关可导出。无草稿、校验失败、保存或重置中禁止下载。保存失败后保留草稿。保存成功后所有连接按新阈值判断下一次成功采样。
 - **阈值 JSON**　`harbor-metric-thresholds-YYYY-MM-DD.json` 仅含 `format` 为 `harbor-metric-thresholds`、数字版本 `version: 1`、UTC 毫秒时间 `exportedAt` 及 `thresholds`。只选 `cpu`、`memory`、`disk` 的 `enabled`、`percent`。导出不关窗、不保存、不重置、不触发采样。无导入入口，独立于应用偏好、连接备份和历史 CSV。
-- **SFTP 目录**　`fileListSummary` 与 `fileListCsv` 共用最近成功的 `Listing.files`，不按路径草稿或勾选缩小范围。桌面端最多返回 1,000 项，遇到下一条可用记录才标记 `truncated`。按 `file`、`dir`、`other` 计数，仅普通文件计大小和最大文件，并列取首项，零字节也有效。勾选按当前普通文件名精确匹配。两项合计用 `BigInt` 累加收到的字节，悬停看整数。未加载、空列表和读取中禁止导出，失败后旧列表非空仍可导出。
+- **SFTP 目录**　`fileListSummary` 使用最近成功的完整 `Listing.files`，第十六轮起 `fileListCsv` 只取其中筛选、排序后的匹配条目。路径草稿和勾选不影响清单。桌面端最多返回 1,000 项，遇到下一条可用记录才标记 `truncated`。按 `file`、`dir`、`other` 计数，仅普通文件计大小和最大文件，并列取首项，零字节也有效。勾选按当前普通文件名精确匹配。两项合计用 `BigInt` 累加收到的字节，悬停看整数。未加载、空列表、零匹配和读取中禁止导出，失败后旧列表有匹配仍可导出。
 - **目录清单**　`harbor-file-list-YYYY-MM-DD.csv` 按列表顺序写 `名称,类型,大小 (B),修改时间 (UTC)`，目录和其他类型留空大小，普通文件保留 0。时间从 Unix 秒转 ISO 8601 UTC，保留纪元，缺失或无效留空。含明文名称，不含路径、会话 ID、勾选、汇总或文件内容。不触发传输，队列九列 CSV 另算。
 - **下载与隔离**　三种下载按点击时本机日期命名，通过 Blob 和临时链接发起，用毕移除链接，1 秒后释放对象 URL。两种新 CSV 均带 UTF-8 BOM 和 CRLF，转义逗号、双引号和换行，防护全半角公式前缀、前导空白、控制和格式字符后的公式及开头的制表符、回车、换行。四项新增行为均不新增 IPC、审计、自动存储或 MCP 权限。演示模式也能发起明文下载。
 
@@ -197,7 +703,7 @@ node --experimental-strip-types --test scripts/test-*.mjs
 
 - **传输队列**　`transferList` 在筛选前计数，同名冲突归等待，行与 CSV 显示「等待选择」。五种状态以全部任务数为分母独立四舍五入，空队列为 0%。`transferTotals` 用 `BigInt` 累加快照内全部已传字节，含失败、取消、大小未知项。总大小仅累加已知值，另列大小未知的任务数，全部未知时隐藏总大小。后端 `snapshot.progress` 的字节和速度排除失败、取消项。搜索、方向与状态取交集，`matches` 同时用于列表和九列 CSV。冲突选择和两种清除仍覆盖隐藏项，收起重开重置筛选。上传按源、目标映射到本地、远程文件名，下载反向，保留改名结果。大小和进度缺失留空，零值保留。导出含连接名，不含目录、耗时、ID 或原因。读取失败仍可导出保留的匹配行。
 - **连通性**　`useSummaryEntry` 在 `.sidebar > .server-filters` 挂载独立 React 根，弹窗通过 portal 渲染。侧栏重建和快捷键变动须复查入口、焦点及 Ctrl+K、Ctrl+F、Esc 隔离。打开和筛选不触发检测。按全部已保存连接的 ID 与索引顺序取 `done`，未检测、排队、检测中单列，复测旧值暂时排除。可达、不可达、未知以全部已完成数为分母独立四舍五入到整数百分比，空分母为 0%。超时、拒绝、DNS 等错误归不可达，无回复对象才是未知，摘要「检测失败」。状态与名称、目标端点、入口名或错误摘要搜索取交集。九列 CSV 保留目标地址和端口，跳板只测最外层入口，缺项留空，保留 0 ms。界面用本地时间，导出用 UTC 毫秒。汇总与导出排除异常原文。
-- **服务日志**　`JournalEntry` 只有 `timestamp` 和 `message`。不推测级别。按完整快照正文精确去重，区分大小写和空白，重复行数为总行数减消息种数。显示、复制、TXT 和 CSV 共用 `journalLines` 对含 UTC 时间整行的过滤结果，保留顺序和重复行。刷新、复制、零匹配时禁用导出，刷新失败后可导出上次结果。TXT 无 BOM，用 LF 连接且无额外末尾换行。CSV 按第一个 ASCII 空格拆为时间和消息。文件名含单元名，冒号换成下划线，截短到全名最多 255 字节，保留 `.service`、日期与扩展名。下载不触发复制回执或独立审计。
+- **服务日志**　`JournalEntry` 只有 `timestamp` 和 `message`。不推测级别。按完整快照正文精确去重，区分大小写和空白，重复行数为总行数减消息种数。第十四轮起，`journalLines` 生成含 UTC 时间的完整行，`filterJournalLines` 叠加关键词和级别筛选。显示、复制、TXT 和 CSV 共用过滤结果，保留顺序和重复行。刷新、复制、零匹配时禁用导出，刷新失败后可导出上次结果。TXT 无 BOM，用 LF 连接且无额外末尾换行。CSV 按第一个 ASCII 空格拆为时间和消息。文件名含单元名，冒号换成下划线，截短到全名最多 255 字节，保留 `.service`、日期与扩展名。下载不触发复制回执或独立审计。
 - **应用设置**　`harbor-settings` 数字版本 1 的 JSON 独立于本机 `settings.json`、连接备份和告警阈值。只导出已生效六项与格式、版本、UTC 时间。导入限 16 KiB UTF-8（含 BOM、空白），`exportedAt` 可省略，提供时须为可解析的时间字符串。`settings` 对象缺项沿用当前值，未知字段忽略并提示数量和至多四个名称，已知字段重复或非法整批拒绝。预览只列差异，减少回溯另警告。无变化或有错不可确认。仅确认后通过原队列向 `save_settings` 发送完整六项，成功才应用，失败保留预览和原值。自动保存排队、写入时暂停导入导出，草稿无效或普通保存失败时仅可导出生效值。
 - **下载与隔离**　四项均通过临时链接发起 Blob 下载，文件名取点击时本机日期，链接用毕移除，1 秒后释放对象 URL。三类 CSV 均带 UTF-8 BOM 和 CRLF，处理引号、逗号、换行与全半角公式前缀。传输和连通性还检查前导控制字符。筛选、统计、下载和设置预览不新增 IPC、审计、持久化或 MCP 权限。演示模式也能读入所选设置文件和发起下载。断开会话不会清除下载的明文副本。
 
@@ -208,7 +714,7 @@ node --experimental-strip-types --test scripts/test-*.mjs
 - **进程汇总**　`Processes.tsx` 和 `processExport.ts` 共用表格的 `matches`。CPU 生命周期平均值、内存百分比分别降序取前三，内存并列先按 RSS 降序，最后按 PID 升序，不合并同名进程。排序只改变表格和 CSV 行序。九列按面板显示，百分比一位小数、RSS 用 MiB、状态带中文说明。导出包含用户名和进程名，不含命令参数。
 - **端口范围**　`Ports.tsx` 调用 `portRisk.ts` 分 TCP、UDP 按完整快照的套接字行计数。`*`、`0.0.0.0` 与 IPv6 未指定地址归「全部地址」，`127.0.0.0/8`、`::1` 和 IPv4 映射的回环地址归「仅本机」，其他地址保留在总数、列表和导出中，不计入上述两类。分类忽略接口后缀，实际接口限制仍生效，不能推断外部可达性。九个端口的常见用途仅按端口号标注，不参与搜索、排序或告警。CSV 按匹配顺序取 `protocol,port,address,scope,service_hint,processes`，原地址不改写，一行保留全部可见进程与 PID，缺项留空。
 - **筛选与下载**　第三、四轮八个面板的筛选和导出都在前端处理，导出按当前列表顺序取全部匹配行，零匹配禁用。不新增 IPC、审计、自动存储或 MCP 工具。进程、端口、容器、磁盘、网络接口和服务在刷新中或失败后仍可导出保留的上次成功结果。文件名取点击时本机日期。CSV 使用 CRLF，转义引号、逗号和换行，对公式前缀加单引号。进程、端口、容器、磁盘、网络接口和服务 CSV 带 BOM，还处理全角前缀和格式控制字符。指纹 CSV 不带 BOM。明文文件的字段、风险和文件名见 [README](README.md#下载筛选结果)。
-- **审计明细**　读取中、无记录和筛选无匹配是三种状态。清除筛选重置五项条件和页码，不调用 `clear_audit`。每页 80 条，明细 JSON / CSV 取全部匹配页的 15 个事件字段。清空日志仍需二次确认并包含隐藏记录。「只看成功」和「只看失败」均排除 SFTP 取消。
+- **审计明细**　读取中、无记录和筛选无匹配是三种状态。清除筛选重置含来源在内的六项条件和页码，不调用 `clear_audit`。每页 80 条，明细 JSON / CSV 取全部匹配页的 15 个事件字段。清空日志仍需二次确认并包含隐藏记录。「只看成功」和「只看失败」均排除 SFTP 取消。
 - **服务日志**　服务列表须经过 `list_services_for_panel`，以本连接最近一次成功的名单精确校验单元名。查询失败保留名单，成功零项清空。只允许 50、100、200、500 行，复用共享阻塞连接。标准输出和错误合计最多 1 MiB，单行 JSON 最多 16 KiB。通信和解析细节见[服务日志记录](docs/parallel/journal.md)。查询不写 PTY、不向 MCP 开放、不提权、不自动重试。
 - **日志审计**　读取复用 `services/listServices`，复制复用 `terminal/copyTerminal`，不能按静态动作单独识别日志操作。复制回执只传 `sessionId`、`success`。单元名、消息和过滤词不入审计，日志不进备份或指标历史，也不会自动保存到本机。演示模式模拟复制，主动下载 TXT 或 CSV 仍会发起浏览器下载。
 - **指标历史**　「全部」查询 168 小时，最多 100,800 条采样。`metric_history` 每项最多返回 800 个趋势点。三项使用率保留全量统计，CSV 按毫秒合并返回点，不插值。仅在在线面板的读数与历史行唯一匹配且写入未报错时补入负载、运行秒数和容量。离线导出这些列留空。
@@ -225,7 +731,7 @@ env LC_ALL=C ip -j address show
 ```
 
 - 成功要求零退出码和完整 JSON 数组。只有空数组代表零接口。合并输出最多 512 KiB，最多 1,024 个接口，每个接口的 IPv4 和 IPv6 合计最多 128 个地址。接口索引及名称分别唯一。名称限 15 个 UTF-8 字节，链路类型限 32 字节，MAC 形如六组两位十六进制，IP 最多 45 字节，前缀分别为 0–32 和 0–128。格式限制详见 README。拒绝非法 UTF-8、字段内的控制字符与双向控制符、重复键、位置数组、畸形记录和超限。额外字段的键与字符串值限 256 字节，逐项验证后丢弃，防止重复键覆盖前一个无效值。
-- 按 `flags` 的 `UP` 统计管理状态，链路 `operstate` 另列。接口按返回顺序显示，搜索仅匹配名称、MAC 或单条带前缀的 IP。完整快照汇总接口总数、UP 数量、IPv4 地址条目数和 IPv6 地址条目数，筛选不改变汇总。CSV 按匹配接口顺序展开地址，列为接口名、索引、状态、链路类型、MAC、地址族和带前缀地址。当前 IPC 未传索引与链路类型，导出对应列留空。分屏跟随焦点，按会话 ID 隔离，首次可见查询一次，之后手动刷新。收起和隐藏保留，失败保留上次结果和成功时间，断开销毁。切换视图不会重启指标采样或终端。
+- 按 `flags` 的 `UP` 统计管理状态，链路 `operstate` 另列。接口默认按返回顺序显示，搜索仅匹配名称、MAC 或单条带前缀的 IP。完整快照汇总接口总数、UP 数量、IPv4 地址条目数和 IPv6 地址条目数，筛选不改变汇总。CSV 按匹配接口顺序展开地址，列为接口名、索引、状态、链路类型、MAC、地址族和带前缀地址。当前 IPC 未传索引与链路类型，导出对应列留空。分屏跟随焦点，按会话 ID 隔离，首次可见查询一次，之后手动刷新。收起和隐藏保留，失败保留上次结果和成功时间，断开销毁。切换视图不会重启指标采样或终端。
 - 审计 `interfaces/listInterfaces` 仅保留「读取网络接口」、已识别连接名与 ID、成败及通用元数据。未知会话目标为空。禁止写入接口名、IP、MAC、数量、搜索词、命令或错误原文。快照与搜索仅存会话内存，用户主动下载的 CSV 会产生明文副本，界面提醒请勿外发，不进入备份或指标历史。MCP 不新增工具，白名单拒绝该命令。
 
 - 磁盘面板只用已有的共享阻塞连接，等锁约 3 秒，SSH 单次阻塞调用超时 15 秒。只发送以下静态命令，不新建 SSH、不拼入参数、不写 PTY、不提权、不重试、不回退交互 shell。远端需要 Linux、GNU coreutils `df`、`env`、`&&` 和 `printf`。
@@ -246,7 +752,7 @@ env LC_ALL=C ss -H -O -l -n -t -u -p && printf 'HARBOR_PORTS_END\n'
 ```
 
 - 只接受 TCP LISTEN 和 UDP UNCONN，按套接字行计数，保留同端点的多条记录。进程字段缺失可接受，界面提示可能权限不足。存在时须完整解析全部进程描述，按 PID 和名称去重，不下发文件描述符。零退出且只有完整标记加 LF 才表示零监听。合并输出和标记最多 512 KiB，最多 2,048 项，每行 32 KiB，地址 64 字节，接口 15 字节，进程名 255 字节，每行最多 256 个进程描述。控制字符、双向文本控制符、非法 UTF-8、坏行、超限、非零退出或截断均整批失败。尚未用真实 `ss` 核对不同版本的输出。
-- 搜索只匹配端口、地址和进程名，协议筛选不影响全量计数。TCP 在前，UDP 在后，然后按端口数字、地址文本及可见进程 PID 和名称升序。每个在线会话按 ID 独立挂载，首次显示查询一次，之后手动刷新。隐藏保留，失败保留上次快照和成功时间，断开销毁，分屏跟随焦点。右栏可见性不加入指标计时器或终端创建逻辑的依赖。
+- 搜索只匹配端口、地址和进程名，协议筛选不影响全量计数。默认先列 TCP，再列 UDP，然后按端口数字、地址文本及可见进程 PID 和名称升序。手动排序见第十一轮口径。每个在线会话按 ID 独立挂载，首次显示查询一次，之后手动刷新。隐藏保留，失败保留上次快照和成功时间，断开销毁，分屏跟随焦点。右栏可见性不加入指标计时器或终端创建逻辑的依赖。
 - 审计 `ports/listPorts` 仅包含「读取监听端口」、已识别连接名和 ID、成败及通用元数据。未知会话留空目标。禁止记录地址、端口、进程名、远端 PID、搜索词、命令或错误原文。应用不自动保存快照或筛选条件，也不将其写入备份。用户主动下载的 CSV 含明文地址和进程信息。MCP 保持原四工具，白名单拒绝此命令。
 - 设置异步保存后，下一帧可能早于 React 提交，仍打开的模态框会拦住终端聚焦。要在移除弹窗之后恢复活动窗格焦点。导出、广播和快速连接沿用各自的原焦点恢复，不能用一条全局逻辑抢走搜索框焦点。
 
@@ -256,7 +762,7 @@ env LC_ALL=C ss -H -O -l -n -t -u -p && printf 'HARBOR_PORTS_END\n'
 
 - Docker 查询固定为 README 的 `docker --host=unix:///var/run/docker.sock ps --all --format` 模板加成功结束标记。要求远端已安装支持对应字段和 `json` 函数的 Docker CLI，当前账号已有 Docker 权限或等价只读访问。固定远端本机套接字，避免 Docker 上下文另连其他主机。只提供其他路径的 rootless 或自定义套接字不支持。不要拼接参数、读取启动命令或标签、提权、回退 shell、自动重试或新增容器操作。
 - 退出码必须为零，末行必须是完整的 `HARBOR_DOCKER_END` 和 LF。只有标记才表示合法零容器。合并标准输出、错误及标记最多 512 KiB、2,048 个容器。短 ID 固定 12 位小写十六进制，名称、镜像、状态说明、创建时间和端口摘要分别限 255、512、256、64、2,048 个 UTF-8 字节。每行只收七个具名字段，拒绝数组、重复 ID 和字段、未知字段、非法时刻、非法 UTF-8、控制字符和双向文本控制符。任何坏行整批失败。
-- 按 `State` 归类。`running` 为运行中，`exited` 为已停止，`created`、`paused`、`restarting`、`removing`、`dead` 为其他。健康检查仅显示在状态说明中。完整快照的四组计数各自除以总数并四舍五入到整数，空快照全为零，三组占比合计允许为 99%、100% 或 101%。运行中优先，再按名称忽略大小写升序，短 ID 升序打破平局。搜索仅匹配名称、镜像和短 ID，计数始终基于完整快照。CSV 只导出当前匹配行的短 ID、名称、镜像、状态、状态说明、创建时间和端口摘要。
+- 按 `State` 归类。`running` 为运行中，`exited` 为已停止，`created`、`paused`、`restarting`、`removing`、`dead` 为其他。健康检查仅显示在状态说明中。完整快照的四组计数各自除以总数并四舍五入到整数，空快照全为零，三组占比合计允许为 99%、100% 或 101%。默认排序为运行中优先，再按名称忽略大小写升序，短 ID 升序打破平局。搜索仅匹配名称、镜像和短 ID，计数始终基于完整快照。CSV 只导出当前匹配行的短 ID、名称、镜像、状态、状态说明、创建时间和端口摘要。
 - 审计类别 `containers`、动作 `listContainers`，只记录「读取 Docker 容器状态」、已识别连接名和 ID、成败与通用元数据。MCP 保持四工具，精确白名单拒绝固定命令。容器数据与筛选只在各会话内存中，用户主动下载的 CSV 含容器名称、镜像和端口信息。共用连接锁等待约 3 秒，SSH 单次阻塞调用 15 秒。视图首次可见时查询一次，之后手动刷新。断开销毁，失败保留上次成功列表和时间。
 
 - 同一会话 ID 始终作为同一个父节点下 `TerminalPane` 的 React key。不能按左右位置重排或重复挂载终端。隐藏标签仍有布局，窗格的可见性与活动状态分开。应用设置、分屏、弹窗、搜索、右栏视图都不要加入创建终端的 effect 依赖。普通输入用活动状态和弹窗状态把关，用户明确确认的广播仍可写入选中的后台会话。
@@ -295,7 +801,7 @@ env LC_ALL=C ps -e -ww -o pid=PID -o ppid=PPID -o user:64=USER -o pcpu=CPU -o pm
 - 匹配使用 xterm 单元格，不能将 JS 字符串索引直接当作终端列数。双宽字符在行尾被挤到下一行时会留一个空格，拼接文本时跳过它。横跨该边界的高亮区可能连带涂到这一空格。覆盖层定位依赖 xterm.js 5.5 的 `.xterm-screen`，升级渲染器时应复查。浏览器用模拟 Meta 快捷键验证，未验收 macOS 原生菜单快捷键。
 - 应用偏好文件 `settings.json` 与指标阈值文件 `metrics-settings.json` 独立。偏好文件只接受 16 KiB 以内的 JSON 对象。读磁盘允许缺字段，保存 IPC 须提供全部六项。写入只序列化类型化字段，未知字段不会被回写。不要把字体栈改成可自由填写的 CSS 或外部字体地址。重置同样拒绝目录与符号链接。
 - 不要把设置加入创建终端和连接的 effect 依赖。每个标签持有一个 xterm 实例，隐藏标签仍保留布局。直接更新 `term.options` 并调用 FitAddon，行列变化复用原来的 `terminal_resize`。减少回溯上限会丢弃历史，无法通过调大恢复。输入数字后等约 400 毫秒再提交，关闭面板会加快提交并等待完成。保存成功后才应用，避免写入失败时提前裁掉历史。重置失败后仍须再次确认。
-- 仅演示使用内存。模拟 IPC 的设置快照跨页面重载由测试进程保存。它只能验证界面如何调用和消费桌面命令，原生存储重启要在具备运行库的桌面机复核。
+- 演示应用设置在内存中模拟，另用本地存储记住配色。模拟 IPC 的设置快照跨页面重载由测试进程保存。它只能验证界面如何调用和消费桌面命令，原生存储重启要在具备运行库的桌面机复核。
 - 每个会话的命令、指标和 SFTP 仍共享同一条阻塞连接。不要在阻塞读写期间持有队列锁。冲突等待会释放 SSH 锁，前端默认跳过，应用范围只限本批后续冲突。取消在 64 KiB 分块读写之间生效，阻塞调用可能要等其返回。最后的改名与取消互斥，已开始提交的任务按真实结果收尾。
 - 下载先写同目录临时文件，正常中止自动清理。上传中止后可能留下 `.harbor-<UUID>.part`，记录中提示具体文件名，不按路径盲删。确认覆盖前不替换已有目标。标准 SFTP v3 改名可能拒绝覆盖，优先协商 OpenSSH 的 `posix-rename@openssh.com`。未声明扩展才尝试标准改名。不先删除旧文件，不在响应不明时自动重复提交。
 - 目录提供的长度只供等待时估算。实际源文件大小未知时，进度为不定值，不能退回目录中的零字节占位值。提交成功后以实传字节数结算。总进度排除已取消与失败项。重试和重连均不恢复之前的覆盖授权。

@@ -2,19 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { auditCategories, bytes, type AuditEvent, type AuditSnapshot, type Backend } from './api'
 import { allAudits, auditCategory, auditCsv, auditFileName, auditJson, auditResult, auditSource, auditTool,
   filterAudit, type AuditFilters, type AuditFormat } from './auditFilter'
+import { auditColumns, nextAuditSort, sortAudit, validAuditTime, type AuditColumn, type AuditSort } from './auditSort'
 import { auditSummary, auditSummaryCsv, auditSummaryFileName } from './auditSummary'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 
 const pageSize = 80
+const sortColumns = Object.keys(auditColumns) as AuditColumn[]
 const clock = new Intl.DateTimeFormat('zh-CN', {
   year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false,
 })
 
 function Entry({event:e,compact}:{event:AuditEvent; compact:boolean}) {
-  const stamp = clock.format(e.timestamp)
+  const stamp = validAuditTime(e.timestamp) ? clock.format(e.timestamp) : ''
   const [date,time] = stamp.split(' ')
-  const when = <time title={stamp}>{time}<small>{date}</small></time>
+  const when = stamp ? <time title={stamp}>{time}<small>{date}</small></time> : <span>无效时间</span>
   const source = <>
     <span title={'进程 ID · '+e.processId} className={'audit-source' + (e.source === 'mcp' ? ' agent' : '')}>
       <Icon name={e.source === 'mcp' ? 'bot' : 'panels'} size={14}/>{auditSource(e)}
@@ -88,7 +90,7 @@ function Summary({snapshot,busy,warn}:{snapshot?:AuditSnapshot; busy:boolean; wa
         <b>类别</b>
         {stats.categories.filter(item=>item.count).map(({name,count})=><span key={name}>{name} {count}</span>)}
       </div>
-      <small style={{color:'var(--detail)'}}>按全部已加载记录统计，不受筛选或分页影响。汇总仅含计数和占比，不含操作说明、命令或文件名等明细。</small>
+      <small style={{color:'var(--detail)'}}>按全部已加载记录统计，不受筛选、排序或分页影响。汇总仅含计数和占比，不含操作说明、命令或文件名等明细。</small>
     </>}
   </section>
 }
@@ -99,6 +101,7 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
   const [confirm,ask] = useState(false)
   const [error,warn] = useState('')
   const [filters,setFilters] = useState(allAudits)
+  const [sort,setSort] = useState<AuditSort>(null)
   const [now,setNow] = useState(Date.now)
   const [compact,setCompact] = useState(false)
   const [page,go] = useState(0)
@@ -107,6 +110,10 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     if (snapshot) warn('')
     setFilters(previous=>({...previous,...patch}))
     setNow(Date.now())
+    go(0)
+  }
+  function order(next:AuditSort) {
+    setSort(next)
     go(0)
   }
   const load = useCallback(async()=>{
@@ -133,7 +140,7 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     const timer = window.setTimeout(()=>{ setNow(Date.now()); go(0) },midnight-Date.now())
     return ()=>window.clearTimeout(timer)
   },[filters.range,now])
-  useEffect(()=>{ list.current?.scrollTo(0,0) },[page,filters,snapshot,now])
+  useEffect(()=>{ list.current?.scrollTo(0,0) },[page,filters,sort,snapshot,now])
 
   async function clear() {
     if (busy) return
@@ -145,7 +152,7 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     } catch (e) { warn(String(e)); setBusy(false) }
   }
 
-  const {category,action,result,range,query} = filters
+  const {category,action,result,range,query,source='all'} = filters
   const actions = useMemo(()=>{
     const names = new Set<string>()
     // Keep the current selection visible even if a refresh drops its last event.
@@ -155,12 +162,21 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     }
     return [...names].sort()
   },[snapshot,category,action])
-  const filtered = category || action || result !== 'all' || range !== 'all' || query
+  const filtered = category || action || result !== 'all' || range !== 'all' || query || source !== 'all'
   const clearFilters = filtered && <button onClick={()=>change(allAudits)}>清除筛选</button>
-  const matches = useMemo(()=>filterAudit(snapshot?.events ?? [],filters,now,auditCategories),[snapshot,filters,now])
+  const filteredEvents = useMemo(()=>filterAudit(snapshot?.events ?? [],filters,now,auditCategories),[snapshot,filters,now])
+  const matches = useMemo(()=>sortAudit(filteredEvents,sort),[filteredEvents,sort])
   const pages = Math.ceil(matches.length / pageSize)
+  const disabled = busy || !matches.length
+  const firstColumn = compact && sort ? sort.column : 'timestamp'
+  function heading(column:AuditColumn, label:string) {
+    const active = sort?.column===column
+    return <th aria-sort={active ? (sort.descending?'descending':'ascending') : undefined}>
+      {label}{active && (sort.descending?' ↓':' ↑')}
+    </th>
+  }
   function download(format:AuditFormat) {
-    if (busy || !matches.length) return
+    if (disabled) return
     warn('')
     try { downloadAudit(format==='csv' ? auditCsv(matches) : auditJson(matches),format,auditFileName(format,new Date())) }
     catch { warn('无法启动审计日志下载，请检查浏览器下载设置。') }
@@ -183,8 +199,8 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
       <Button icon="refresh" label="刷新审计日志" disabled={busy} onClick={()=>void load()}/>
     </div>
     <Summary snapshot={snapshot} busy={busy} warn={warn}/>
-    <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',gap:8,margin:'12px 0 8px'}}>
-      <div className="search" style={{flexBasis:210}}><Icon name="search"/>
+    <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',gap:8,margin:'8px 0 6px'}}>
+      <div className="search" style={{flexBasis:compact ? 210 : 124}}><Icon name="search"/>
         <input type="search" autoFocus aria-label="搜索审计日志" placeholder="搜索连接、操作、文件名、工具或命令"
           autoComplete="off" spellCheck={false} value={query} onChange={e=>change({query:e.target.value})}/>
       </div>
@@ -192,44 +208,65 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
         <option value="">全部类别</option>
         {Object.entries(auditCategories).map(([key,label])=><option key={key} value={key}>{label}</option>)}
       </select>
-      <select aria-label="筛选审计动作" title={action || '全部动作'} style={{flex:'1 1 156px',minWidth:0}}
+      <select aria-label="筛选审计来源" style={{width:88}} value={source}
+        onChange={e=>change({source:e.target.value as AuditFilters['source']})}>
+        <option value="all">全部来源</option>
+        <option value="desktop">桌面端</option>
+        <option value="mcp">MCP</option>
+      </select>
+      <select aria-label="筛选审计动作" title={action || '全部动作'} style={{flex:compact ? '1 1 156px' : '1 1 100px',minWidth:0}}
         value={action} onChange={e=>change({action:e.target.value})}>
         <option value="">全部动作</option>
         {actions.map(name=><option key={name} value={name}>{name}</option>)}
       </select>
-      <select aria-label="筛选审计时间范围" style={{width:112}} value={range}
+      <select aria-label="筛选审计时间范围" style={{width:100}} value={range}
         onChange={e=>change({range:e.target.value as AuditFilters['range']})}>
         <option value="all">全部时间</option>
         <option value="today">今天</option>
         <option value="week">近 7 天</option>
       </select>
-      <div className="fields" role="group" aria-label="筛选审计结果">
+      <div className="fields" role="group" aria-label="筛选审计结果" style={{gap:6}}>
         <label className="check"><input type="checkbox" checked={result==='failed'}
           onChange={e=>change({result:e.target.checked?'failed':'all'})}/>只看失败</label>
         <label className="check"><input type="checkbox" checked={result==='success'}
           onChange={e=>change({result:e.target.checked?'success':'all'})}/>只看成功</label>
       </div>
     </div>
-    <div className="process-tools" style={{margin:'0 0 8px'}}>
-      <div>
+    <div className="process-tools" style={{margin:'0 0 6px',fontSize:12}}>
+      <div style={{flexWrap:'wrap'}}>
         <span role="status">{matches.length} / {snapshot?.events.length ?? 0} 条</span>
         {clearFilters}
       </div>
+      <div role="group" aria-label="审计日志排序" style={{flexWrap:'wrap'}}>
+        排序
+        <button type="button" aria-pressed={!sort} disabled={disabled} title="恢复日志原序，通常从新到旧"
+          onClick={()=>order(null)}>默认</button>
+        {sortColumns.map(column=>{
+          const {label,hint} = auditColumns[column]
+          const active = sort?.column===column
+          const next = nextAuditSort(sort,column)
+          return <button key={column} type="button" data-sort={column} aria-pressed={active} disabled={disabled}
+            aria-label={label+(active ? (sort.descending?'，当前降序':'，当前升序') : '')}
+            title={'按'+label+(next.descending?'降序':'升序')+'排列。'+hint}
+            onClick={()=>order(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+        })}
+      </div>
       <div role="group" aria-label="导出全部匹配记录">
-        <button disabled={busy || !matches.length} onClick={()=>download('json')}>{!compact && <Icon name="download" size={14}/>}导出 JSON</button>
-        <button disabled={busy || !matches.length} onClick={()=>download('csv')}>{!compact && <Icon name="download" size={14}/>}导出 CSV</button>
+        <button disabled={disabled} onClick={()=>download('json')}>{!compact && <Icon name="download" size={14}/>}导出 JSON</button>
+        <button disabled={disabled} onClick={()=>download('csv')}>{!compact && <Icon name="download" size={14}/>}导出 CSV</button>
       </div>
     </div>
     {error && <div className="warning" role="alert">{error}</div>}
-    <div ref={list} className="audit-list" aria-busy={busy} style={{minHeight:'min(150px,26vh)'}}>
+    <div ref={list} className="audit-list" aria-busy={busy} style={{minHeight:compact ? 'min(150px,26vh)' : 'min(150px,20vh)'}}>
       <table aria-label="操作记录">
-        <thead><tr><th aria-sort="descending">本地时间 ↓</th>
+        <thead><tr>
+          {heading(firstColumn,firstColumn==='timestamp' ? '本地时间' : '时间 / '+auditColumns[firstColumn].label)}
           {compact ? <th style={{width:'auto'}}>连接 / 操作说明</th> :
-            <><th>来源 / 类别</th><th>连接 / ID</th><th>操作说明</th><th>结果</th></>}
+            <>{heading('category','来源 / 类别')}<th>连接 / ID</th><th>操作说明</th>{heading('result','结果')}</>}
         </tr></thead>
         <tbody>{matches.slice(page*pageSize,(page+1)*pageSize).map((event,i)=><Entry key={i} event={event} compact={compact}/>)}</tbody>
       </table>
-      {!error && !matches.length && <div className="hint" style={{marginTop:compact ? 0 : undefined}}>
+      {!error && !matches.length && <div className="hint" style={{marginTop:0}}>
         {busy ? '正在读取日志…' : snapshot?.events.length ? <>没有匹配的操作记录{clearFilters}</> : '暂无操作记录'}
       </div>}
     </div>

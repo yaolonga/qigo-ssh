@@ -2,6 +2,7 @@
 pub mod status;
 pub mod terminal;
 pub mod mcp;
+pub mod wsl;
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const COMMANDS: &[&str] = &[

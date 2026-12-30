@@ -10,6 +10,27 @@ import { forwardNames, listenAddr, listenPort, validateForward } from './forward
 import type { AuditEvent, AuditSnapshot, ContainerRow, DownloadFile, Filesystem, ListeningPort, NetworkInterface, ProcessRow, Service, TransferPolicy } from './api'
 import { PreviewTransfers } from './previewTransfers'
 import { PreviewSshConfig } from './previewSshConfig'
+import type { WslContainer, WslDistro, WslLogs } from './api'
+
+const wslDistros: WslDistro[] = [
+  {name:'Ubuntu-24.04',state:'Running',version:2,isDefault:true},
+  {name:'开发环境',state:'正在运行',version:2,isDefault:false},
+  {name:'Debian',state:'Stopped',version:2,isDefault:false},
+  {name:'Legacy',state:'已停止',version:1,isDefault:false},
+]
+const wslContainers: WslContainer[] = [
+  {id:'a1b2c3d4'.repeat(8),name:'local-api',image:'demo.invalid/harbor/api:2.1',state:'running',
+    status:'Up 23 minutes (healthy)',ports:'127.0.0.1:8080->80/tcp, [::1]:8080->80/tcp'},
+  {id:'b2c3d4e5'.repeat(8),name:'local-cache',image:'demo.invalid/cache:7',state:'paused',
+    status:'Up 1 hour (Paused)',ports:'6379/tcp'},
+  {id:'c3d4e5f6'.repeat(8),name:'local-build',image:'demo.invalid/build:4',state:'exited',
+    status:'Exited (1) 5 minutes ago',ports:''},
+]
+const wslLogs: WslLogs[] = [
+  {stdout:'10:12:04  服务启动\n10:12:05  Listening on port 80\n10:13:00  GET /health 200',stderr:''},
+  {stdout:'',stderr:''},
+  {stdout:'10:30:02  Building demo',stderr:'10:30:05  示例构建未通过检查'},
+]
 
 const snippets: Snippet[] = []
 const servers: Profile[] = [
@@ -320,6 +341,21 @@ async function invoke(name: string, args?: unknown): Promise<unknown> {
     hours:Hours; thresholds:Thresholds; settings:AppSettings; rule:ForwardRule; snippetName?:string; target:FingerprintTarget; forwardId?:string; favorite:boolean
     profileId:string; success:boolean; broadcastEnter?:boolean; outcomes:[string,boolean][] }
   switch (name) {
+    case 'list_wsl_distros': return wslDistros
+    case 'list_wsl_containers':
+    case 'read_wsl_logs':
+    case 'open_wsl_terminal': {
+      const {distro,containerId} = args as {distro:string; containerId?:string}
+      if (!wslDistros.some(row=>row.name===distro)) throw Error('演示发行版不存在')
+      if (name==='open_wsl_terminal') return
+      if (distro==='Debian') throw Error('Docker 守护进程未启动，请在发行版内启动 Docker 后刷新。')
+      if (distro==='Legacy') throw Error('未找到 Docker CLI，请在发行版内安装 Docker。')
+      const rows = distro==='Ubuntu-24.04' ? wslContainers : []
+      if (name==='list_wsl_containers') return rows
+      const index = rows.findIndex(row=>row.id===containerId)
+      if (index<0) throw Error('演示容器不存在')
+      return wslLogs[index]
+    }
     case 'get_settings': return {...settings}
     case 'save_settings': {
       const error = settingsError(a.settings)

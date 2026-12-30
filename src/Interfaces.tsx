@@ -1,30 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Icon } from './Icon'
 import { SnapshotTime, useSessionSnapshot, type SnapshotProps } from './SessionSnapshot'
-import { interfaceList } from './interfaceList'
 import { interfaceCsv, interfaceFileName, interfaceSummary } from './interfaceExport'
-import { filterUpInterfaces, interfaceColumns, nextInterfaceSort, sortInterfaces, type InterfaceColumn, type InterfaceSort } from './interfaceSort'
+import {
+  allInterfaceFilters, clearInterfaceFilters, filterInterfaces, interfaceAddressFilters,
+  type InterfaceAddressFilter, type InterfaceFilterDimension, type InterfaceFilters,
+} from './interfaceFilter'
+import { interfaceColumns, nextInterfaceSort, sortInterfaces, type InterfaceColumn, type InterfaceSort } from './interfaceSort'
 
 const columns = Object.keys(interfaceColumns) as InterfaceColumn[]
+const addressFilters = Object.keys(interfaceAddressFilters) as InterfaceAddressFilter[]
 
 export function Interfaces(props:SnapshotProps) {
   const {snapshot,busy,error,refresh} = useSessionSnapshot(props,'list_interfaces')
-  const [query,search] = useState('')
-  const [onlyUp,setOnlyUp] = useState(false)
+  const [filters,setFilters] = useState<InterfaceFilters>(allInterfaceFilters)
   const [sort,order] = useState<InterfaceSort>(null)
   const [downloadFailed,failDownload] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLUListElement>(null)
-  const {matches:searched} = useMemo(()=>interfaceList(snapshot?.rows ?? [],query),[snapshot,query])
-  const matches = useMemo(()=>sortInterfaces(filterUpInterfaces(searched,onlyUp),sort),[searched,onlyUp,sort])
+  const {query,onlyUp,address} = filters
+  const {counts, matches:filtered} = useMemo(()=>filterInterfaces(snapshot?.rows ?? [],filters),[snapshot,filters])
+  const matches = useMemo(()=>sortInterfaces(filtered,sort),[filtered,sort])
   const summary = useMemo(()=>interfaceSummary(snapshot?.rows ?? []),[snapshot])
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     failDownload(false)
-  },[query,onlyUp,sort,snapshot])
-  function clearFilters() {
-    search('')
-    setOnlyUp(false)
+  },[query,onlyUp,address,sort,snapshot])
+  function clearFilters(dimension?: InterfaceFilterDimension) {
+    setFilters(current=>clearInterfaceFilters(current,dimension))
     input.current?.focus()
   }
   function download() {
@@ -62,16 +65,21 @@ export function Interfaces(props:SnapshotProps) {
         <div title="按完整快照中的地址条目计数"><span style={{display:'block',font:'600 19px/1.35 var(--mono)',color:'var(--bright)'}}>{summary.ipv4}</span>IPv4 地址</div>
         <div title="按完整快照中的地址条目计数"><span style={{display:'block',font:'600 19px/1.35 var(--mono)',color:'var(--bright)'}}>{summary.ipv6}</span>IPv6 地址</div>
       </div>
-      <div className="process-tools" style={{marginBlock:0}}>
-        <label className="search" style={{margin:0,flex:1,minWidth:0}}>
+      <div className="process-tools snapshot-tools">
+        <label className="search">
           <Icon name="search"/>
           <input ref={input} type="search" aria-label="搜索接口名或地址" placeholder="搜索接口名、IP 或 MAC"
-            autoComplete="off" spellCheck={false} maxLength={64} value={query} onChange={e=>search(e.target.value)}/>
+            autoComplete="off" spellCheck={false} maxLength={64} value={query}
+            onChange={e=>setFilters(current=>({...current,query:e.target.value}))}/>
         </label>
         <button type="button" aria-pressed={onlyUp} title="仅显示已启用的接口，按管理状态 UP 筛选"
-          onClick={()=>setOnlyUp(value=>!value)}>仅 UP</button>
+          onClick={()=>setFilters(current=>({...current,onlyUp:!current.onlyUp}))}>仅 UP</button>
+        <select aria-label="筛选地址族" title="按接口地址字段筛选，计数取完整快照"
+          value={address} onChange={e=>setFilters(current=>({...current,address:e.target.value as InterfaceAddressFilter}))}>
+          {addressFilters.map(key=><option key={key} value={key}>{interfaceAddressFilters[key]} {counts[key]}</option>)}
+        </select>
       </div>
-      <div className="disk-summary" role="group" aria-label="网络接口排序" style={{marginBottom:0}}>
+      <div className="disk-summary interface-order" role="group" aria-label="网络接口排序">
         <button type="button" aria-pressed={!sort} title="恢复接口原始顺序" onClick={()=>order(null)}>原序</button>
         {columns.map(column=>{
           const active = sort?.column===column
@@ -93,7 +101,12 @@ export function Interfaces(props:SnapshotProps) {
       <ul className="interface-list" ref={list} aria-label="网络接口列表" tabIndex={0}>
         {!matches.length && <li className="hint">
           {summary.all?'没有匹配的网络接口':'暂无网络接口'}，无法导出 CSV。
-          {(query || onlyUp) && <button type="button" onClick={clearFilters} style={{color:'var(--teal)'}}>清除筛选</button>}
+          {(query.trim() || onlyUp || address!=='all') && <>
+            <button type="button" onClick={()=>clearFilters()} style={{color:'var(--teal)'}}>清除全部筛选</button>
+            {query.trim() && <button type="button" onClick={()=>clearFilters('query')} style={{color:'var(--teal)'}}>清除关键词</button>}
+            {onlyUp && <button type="button" onClick={()=>clearFilters('onlyUp')} style={{color:'var(--teal)'}}>清除仅 UP</button>}
+            {address!=='all' && <button type="button" onClick={()=>clearFilters('address')} style={{color:'var(--teal)'}}>清除地址族</button>}
+          </>}
         </li>}
         {matches.map(row=><li key={row.name} className="interface-row">
           <div>

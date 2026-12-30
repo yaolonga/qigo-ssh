@@ -122,7 +122,7 @@ await checkPreview(async (page,url)=>{
     .map((name,i)=>[name,'读取文件系统容量',i===0?'失败':'成功']))
   assert.doesNotMatch(await text('.audit-list'),/\/dev\/|\/data|\/var|tmpfs|reef-db|overlay|找不到|vdX|df -P/i)
   await click('dialog [aria-label="关闭"]')
-  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0])
+  assert.deepEqual(await page.evaluate(()=>[Object.entries(localStorage),sessionStorage.length]),[[['harbor-ssh.demo.palette','light']],0])
   assert.deepEqual(requests,[])
   console.log('preview: seven view tabs, capacities and bars, full counts, local search and sort, refresh, split focus, missing df, 5 static audit events, zero requests after load')
 

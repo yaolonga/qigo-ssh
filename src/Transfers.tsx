@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { bytes, type Backend, type Progress, type Transfer, type TransferPolicy, type TransferSnapshot } from './api'
 import { Modal } from './Dialogs'
 import { Icon } from './Icon'
+import { formatEta, queueEta, smoothTransferSpeeds, transferEta, type TransferSpeeds } from './transferEta'
 import { directions, phases, transferCsv, transferFileName, transferStatus, transferSummary, transferTotals } from './transferExport'
 import { transferList, type DirectionFilter, type TransferFilter } from './transferList'
 import { nextSort, sortTransfers, transferColumns, type TransferColumn, type TransferSort } from './transferSort'
@@ -13,14 +14,17 @@ const policies = { skip:'跳过', overwrite:'覆盖', rename:'自动重命名' }
 const pending = (r:Transfer) => r.phase === 'waiting' || r.phase === 'running'
 
 export function useTransfers(api:Backend) {
-  const [snapshot,set] = useState<TransferSnapshot>()
+  const [snapshot,set] = useState<TransferSnapshot & {speeds:TransferSpeeds}>()
   const [error,warn] = useState<Error>()
   const request = useRef(0)
   const refresh = useCallback(async()=>{
     const token = ++request.current
     try {
       const next = await api.invoke('transfer_status',undefined)
-      if (request.current===token) { set(next); warn(undefined) }
+      if (request.current===token) {
+        set(previous=>({...next,speeds:smoothTransferSpeeds(next,previous?.speeds)}))
+        warn(undefined)
+      }
     } catch (e) {
       if (request.current===token) warn(new Error(String(e)))
     }
@@ -37,7 +41,7 @@ export function useTransfers(api:Backend) {
 
   const uploaded = new Map<string,string>()
   for (const r of rows) if (r.direction==='upload' && r.phase==='completed') uploaded.set(r.sessionId,r.id)
-  return {rows, progress:snapshot?.progress, active, conflict, uploaded, refresh, error:error?.message}
+  return {rows, progress:snapshot?.progress, speeds:snapshot?.speeds, active, conflict, uploaded, refresh, error:error?.message}
 }
 type State = ReturnType<typeof useTransfers>
 
@@ -50,13 +54,22 @@ export function TransferButton({state,open}:{state:State; open:()=>void}) {
     aria-label="传输队列" onClick={open}><Icon name="forward" size={14}/>传输队列 {note}</button>
 }
 
-function Meter({value:p,title,note}:{value:Progress; title:string; note?:string}) {
+function Meter({value:p,title,note,speed=p.speed,eta}:{
+  value:Progress; title:string; note?:string; speed?:number; eta?:number | null
+}) {
   const amount = p.bytes.toLocaleString('zh-CN')+' 字节'+(p.total==null?'':' / '+p.total.toLocaleString('zh-CN')+' 字节')
+  const rate = !Number.isFinite(speed) || speed<0 ? '—' : speed>0 && speed<1 ? '<1 B/s' : bytes(speed)+'/s'
   return <div className="transfer-meter" title={amount}>
     <div><span>{bytes(p.bytes)} / {p.total==null?'大小未知':bytes(p.total)}</span>
-      <span>{bytes(p.speed)}/s</span><b>{p.percent==null?'—':p.percent+'%'}</b></div>
+      <span title={eta===undefined?undefined:'平滑速度，CSV 保留原始速度'}>{rate}</span>
+      <b>{p.percent==null?'—':p.percent+'%'}</b></div>
     <progress aria-label={title} max={100} value={p.percent ?? undefined}/>
-    {note && <small>{note}</small>}
+    {(note || eta!==undefined) && <div>
+      {eta!==undefined && <small title={eta===null?'暂时无法估算剩余时间':'按平滑速度估算，仅计算剩余字节'}>
+        预计剩余 {formatEta(eta)}
+      </small>}
+      {note && <small>{note}</small>}
+    </div>}
   </div>
 }
 
@@ -89,18 +102,28 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
   const [direction,setDirection] = useState<DirectionFilter>('all')
   const [sort,setSort] = useState<TransferSort>(null)
   const list = useRef<HTMLDivElement>(null)
-  const {rows,progress,conflict,refresh} = state
+  const {rows,progress,speeds,active,conflict,refresh} = state
   const {counts,matches:filtered,hiddenConflicts} = useMemo(()=>transferList(rows,query,filter,direction),
     [rows,query,filter,direction])
   const matches = useMemo(()=>sortTransfers(filtered,sort),[filtered,sort])
   const summary = transferSummary(counts)
   const totals = useMemo(()=>transferTotals(rows),[rows])
+  const totalEta = useMemo(()=>{
+    if (!active) return undefined
+    return state.error ? null : queueEta(rows,speeds?.queue ?? 0)
+  },[rows,speeds,active,state.error])
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     failDownload(false)
   },[query,filter,direction,sort])
   function resetFilters() {
     search(''); select('all'); setDirection('all')
+  }
+  function rowMeter(row:Transfer) {
+    const speed = speeds?.running.get(row.id)
+    let eta
+    if (row.phase==='running') eta = state.error ? null : transferEta(row.progress,speed)
+    return <Meter value={row.progress} title={row.name+' 进度'} speed={speed} eta={eta}/>
   }
   function download() {
     if (!matches.length) return
@@ -137,7 +160,8 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
           {totals.unknown>0 && <> · {totals.unknown} 项大小未知</>}
         </small>}
       </div>
-      {progress && <Meter value={progress} title="总进度" note="进度不含失败和已取消项"/>}
+      {progress && <Meter value={progress} title="总进度" note="进度不含失败和已取消项"
+        speed={speeds?.queue} eta={totalEta}/>}
     </div>
     {(error || state.error) && <div role="alert" className="warning">{error || state.error}</div>}
     {downloadFailed && <div role="alert" className="warning">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
@@ -192,7 +216,7 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
           {r.name!==r.destination && <small title={r.destination}>→ <bdi>{r.destination}</bdi></small>}
           <small title={r.serverName}>{directions[r.direction]} · <bdi>{r.serverName}</bdi></small>
         </div>
-        <Meter value={r.progress} title={r.name+' 进度'}/>
+        {rowMeter(r)}
         <span className="transfer-phase">{transferStatus(r)}</span>
         {r.cancellable && <button disabled={busy} aria-label={'取消 '+r.name}
           onClick={()=>void act(()=>api.invoke('cancel_transfer',{id:r.id}))}>取消</button>}

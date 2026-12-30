@@ -4,6 +4,13 @@ import { Login, Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 import { endpoint, forwarding, forwardNames, listenAddr, loopbackHosts, validateForward } from './forward'
 import { allForwards, filterForwards, forwardFileName, forwardJson, type ForwardFilters } from './forwardList'
+import { nextForwardSort, sortForwards, type ForwardSort } from './forwardSort'
+
+const sortColumns = [
+  {column:'name',label:'名称',hint:'按规则原名比较，区分大小写'},
+  {column:'type',label:'类型',hint:'升序依次为本地、远程、动态，未知类型始终排最后'},
+  {column:'phase',label:'状态',hint:'升序依次为运行中、启动中、已停止、出错，未知状态始终排最后'},
+] as const
 
 export function useForwardStatuses(api:Backend) {
   const [statuses,setStatuses] = useState(new Map<string,ForwardStatus>())
@@ -79,12 +86,13 @@ export function Forwards({ api, profile, index, runtime, close }: {
   const [action,setAction] = useState<Action>()
   const [busy,setBusy] = useState(false)
   const [filters,setFilters] = useState(allForwards)
+  const [sort,setSort] = useState<ForwardSort>(null)
   const [exportError,setExportError] = useState('')
   const list = useRef<HTMLDivElement>(null)
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     setExportError('')
-  },[filters])
+  },[filters,sort])
   const {statuses,refresh} = runtime
   const load = useCallback(async()=>{
     setLoadError('')
@@ -212,7 +220,9 @@ export function Forwards({ api, profile, index, runtime, close }: {
     </Modal>
   }
   const {query,type,phase} = filters
-  const matches = filterForwards([...visible.values()],runtime.error ? undefined : statuses,filters)
+  const snapshot = runtime.error ? undefined : statuses
+  const filtered = filterForwards([...visible.values()],snapshot,filters)
+  const matches = sortForwards(filtered,snapshot,sort)
   function download() {
     if (!matches.length) return
     setExportError('')
@@ -254,9 +264,22 @@ export function Forwards({ api, profile, index, runtime, close }: {
     </div>
     <div className="process-tools" style={{marginInline:0}}>
       <small role="status">显示 {matches.length} / 共 {visible.size} 条</small>
+      <div role="group" aria-label="转发规则排序" style={{flexWrap:'wrap',maxWidth:'100%'}}>
+        <small>排序</small>
+        <button type="button" aria-pressed={!sort} disabled={!matches.length} title="恢复规则原顺序"
+          onClick={()=>setSort(null)}>默认</button>
+        {sortColumns.map(({column,label,hint})=>{
+          const active = sort?.column===column
+          const next = nextForwardSort(sort,column)
+          return <button type="button" key={column} aria-pressed={active} disabled={!matches.length}
+            aria-label={label+(active ? (sort.descending?'，当前降序':'，当前升序') : '')}
+            title={'按'+label+(next.descending?'降序':'升序')+'排列。'+hint}
+            onClick={()=>setSort(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+        })}
+      </div>
       <div style={{flexWrap:'wrap'}}>
         {(query || type!=='all' || phase!=='all') && <button onClick={()=>setFilters(allForwards)}>清除筛选</button>}
-        <button disabled={!matches.length} onClick={download} title="导出当前筛选结果，明文包含规则名、地址和端口，请妥善保管">
+        <button disabled={!matches.length} onClick={download} title="按列表顺序导出当前筛选结果，明文包含规则名、地址和端口，请妥善保管">
           <Icon name="download"/>导出 JSON</button>
       </div>
     </div>

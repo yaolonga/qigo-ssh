@@ -3,8 +3,12 @@ import { journalLimits, type JournalEntry, type JournalLimit } from './api'
 import { SnapshotTime, useSessionSnapshot, type SnapshotProps } from './SessionSnapshot'
 import { Button, Icon } from './Icon'
 import { journalError, journalLines, serviceFilters, serviceList, serviceState, supportsJournal, type ServiceFilter } from './serviceList'
+import { nextServiceSort, serviceColumns, sortServices, type ServiceColumn, type ServiceSort } from './serviceSort'
 import { serviceCsv, serviceFileName, serviceSummary } from './serviceExport'
 import { journalCsv, journalFileName, journalSummary, journalText, type JournalFormat } from './journalExport'
+import { filterJournalLines, journalLevelCounts, journalLevelLabels, journalLevels, type JournalLevel } from './journalFilter'
+
+const columns = Object.keys(serviceColumns) as ServiceColumn[]
 
 function downloadFile(name:string, content:string) {
   const blob = name.endsWith('.csv')
@@ -27,14 +31,16 @@ export function Services(props:SnapshotProps) {
   const {snapshot,busy,error,refresh} = useSessionSnapshot(props,'list_services')
   const [query,search] = useState('')
   const [filter,select] = useState<ServiceFilter>('all')
+  const [sort,order] = useState<ServiceSort>(null)
   const [selected,showJournal] = useState('')
   const [downloadFailed,setDownloadFailed] = useState(false)
   const list = useRef<HTMLUListElement>(null)
   useEffect(()=>{
     list.current?.scrollTo(0,0)
     setDownloadFailed(false)
-  },[filter,query,snapshot])
-  const {counts,matches} = useMemo(()=>serviceList(snapshot?.rows ?? [],query,filter),[snapshot,query,filter])
+  },[filter,query,sort,snapshot])
+  const {counts,matches:filtered} = useMemo(()=>serviceList(snapshot?.rows ?? [],query,filter),[snapshot,query,filter])
+  const matches = useMemo(()=>sortServices(filtered,sort,serviceState),[filtered,sort])
   const summary = serviceSummary(counts)
   function download() {
     if (!matches.length) return
@@ -70,16 +76,33 @@ export function Services(props:SnapshotProps) {
           <span>失败占比 {summary.failedPercent}%</span>
         </div>
       </div>
-      <label className="search">
-        <Icon name="search"/>
-        <input type="search" aria-label="搜索服务名称或描述" placeholder="搜索服务名称或描述"
-          maxLength={256} value={query} onChange={e=>search(e.target.value)}/>
-      </label>
-      <div className="service-filter" style={{flexWrap:'wrap',gap:4}}>
-        <select aria-label="筛选服务状态" value={filter} onChange={e=>select(e.target.value as ServiceFilter)}>
+      <div className="container-summary" style={{marginBlock:0,alignItems:'center'}}>
+        <label className="search" style={{margin:0,minWidth:0,flex:1,paddingInline:6}}>
+          <Icon name="search"/>
+          <input type="search" aria-label="搜索服务名称或描述" placeholder="名称或描述"
+            maxLength={256} value={query} onChange={e=>search(e.target.value)}/>
+        </label>
+        <span role="status">显示 {matches.length} 项</span>
+      </div>
+      <div className="service-filter" style={{flexWrap:'wrap',gap:4,margin:'5px 8px'}}>
+        <select aria-label="筛选服务状态" value={filter} style={{paddingInline:2}}
+          onChange={e=>select(e.target.value as ServiceFilter)}>
           {Object.entries(serviceFilters).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select>
-        <span role="status">显示 {matches.length} 项</span>
+        <div className="range" role="group" aria-label="服务排序" style={{margin:0,flex:'1 1 auto',flexWrap:'wrap'}}>
+          <button type="button" aria-pressed={sort===null} disabled={!matches.length} style={{flex:'1 0 auto'}}
+            title="恢复服务快照原序" onClick={()=>order(null)}>默认</button>
+          {columns.map(column=>{
+            const active = sort?.column===column
+            const label = serviceColumns[column]
+            const next = nextServiceSort(sort,column)
+            return <button type="button" key={column} data-sort={column} aria-pressed={active}
+              disabled={!matches.length} style={{flex:'1 0 auto'}}
+              aria-label={label+(active ? (sort.descending?'降序':'升序') : '')}
+              title={'按'+label+(next.descending?'降序':'升序')+'排列'+(column==='state'?'，升序为失败、已停止、运行中、其他，未知状态始终在最后':'')}
+              onClick={()=>order(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+          })}
+        </div>
       </div>
       <ul className="service-list" aria-label="服务列表" ref={list}>
         {!matches.length && <li className="hint">{summary.all?'没有匹配的服务':'暂无服务'}，无法导出 CSV。</li>}
@@ -116,7 +139,10 @@ function Journal({api,sessionId,visible,unit,back}:JournalProps) {
   const pending = useRef(false)
   const list = useRef<HTMLOListElement>(null)
   const summary = useMemo(()=>journalSummary(snapshot?.entries ?? []),[snapshot])
-  const lines = useMemo(()=>journalLines(snapshot?.entries ?? [],query),[snapshot,query])
+  const allLines = useMemo(()=>journalLines(snapshot?.entries ?? [],''),[snapshot])
+  const levelCounts = useMemo(()=>journalLevelCounts(allLines),[allLines])
+  const [selectedLevels,setSelectedLevels] = useState<JournalLevel[]>(()=>[...journalLevels])
+  const lines = useMemo(()=>filterJournalLines(allLines,query,selectedLevels),[allLines,query,selectedLevels])
 
   const refresh = useCallback(async (count:JournalLimit)=>{
     if (pending.current) return
@@ -171,9 +197,16 @@ function Journal({api,sessionId,visible,unit,back}:JournalProps) {
     }
   }
 
+  function toggleLevel(level:JournalLevel) {
+    setSelectedLevels(current => current.includes(level)
+      ? current.filter(value=>value!==level)
+      : [...current,level])
+    report('')
+  }
+
   if (!visible) return null
   return <section className="services" aria-label="systemd 服务日志" aria-busy={busy}>
-    <div className="metric-heading" style={{paddingInline:8,gap:4,flexWrap:'wrap',height:'auto',minHeight:36}}>
+    <div className="metric-heading" style={{paddingInline:8,gap:4,flexWrap:'wrap',height:'auto',minHeight:32}}>
       <h2>服务日志</h2><small>只读</small>
       <span className="grow"/>
       <Button label="刷新服务日志" icon="refresh" disabled={busy || copying} onClick={()=>void refresh(limit)}/>
@@ -190,28 +223,37 @@ function Journal({api,sessionId,visible,unit,back}:JournalProps) {
         <span>重复 {summary.repeated} 行</span>
       </div>}
     </div>
-    <label className="search" style={{height:30}}>
-      <Icon name="search"/>
-      <input type="search" aria-label="过滤服务日志" placeholder="本地过滤日志" maxLength={256} style={{height:'100%'}}
-        spellCheck={false} autoComplete="off" disabled={copying} value={query}
-        onChange={e=>{search(e.target.value);report('')}}/>
-    </label>
-    <div className="service-filter" style={{flexWrap:'wrap',gap:4,marginBlock:4,lineHeight:1.35}}>
-      <select aria-label="日志行数" value={limit} disabled={busy || copying}
+    <div className="service-filter" style={{gap:4,margin:'0 8px 4px'}}>
+      <label className="search" style={{height:28,flex:1,minWidth:0,margin:0,paddingInline:6}}>
+        <Icon name="search"/>
+        <input type="search" aria-label="过滤服务日志" placeholder="本地过滤日志" maxLength={256} style={{height:'100%'}}
+          spellCheck={false} autoComplete="off" disabled={copying} value={query}
+          onChange={e=>{search(e.target.value);report('')}}/>
+      </label>
+      <span role="status">{snapshot && lines.length+' / '+snapshot.entries.length+' 行'}</span>
+    </div>
+    <div className="range" role="group" aria-label="日志级别筛选" style={{margin:'0 8px',padding:1}}>
+      {journalLevels.map(level=>
+        <button type="button" key={level} aria-pressed={selectedLevels.includes(level)}
+          aria-label={journalLevelLabels[level]+'，'+levelCounts[level]+' 行'}
+          disabled={!snapshot || busy || copying} style={{flexDirection:'column',gap:0,padding:'1px 0',lineHeight:1.15}}
+          onClick={()=>toggleLevel(level)}>
+          {journalLevelLabels[level]}<span>{levelCounts[level]}</span>
+        </button>)}
+    </div>
+    <div className="service-filter process-tools" style={{margin:'4px 8px',gap:4,lineHeight:1.35}}>
+      <select aria-label="日志行数" value={limit} disabled={busy || copying} style={{padding:2}}
         onChange={e=>void refresh(Number(e.target.value) as JournalLimit)}>
         {journalLimits.map(n=><option key={n} value={n}>最近 {n} 行</option>)}
       </select>
-      <span role="status">{snapshot && lines.length+' / '+snapshot.entries.length+' 行'}</span>
-    </div>
-    <div className="process-tools" style={{marginBlock:'0 4px',gap:4,lineHeight:1.35}}>
-      <span>导出匹配行</span>
       {(['txt','csv'] as const).map(format=>
         <button type="button" key={format} aria-label={'导出匹配日志为 '+format.toUpperCase()}
+          title="导出匹配行" style={{paddingInline:4,gap:4}}
           aria-describedby={warningId} disabled={busy || copying || !lines.length} onClick={()=>download(format)}>
           <Icon name="download" size={14}/>{format.toUpperCase()}
         </button>)}
     </div>
-    {error && <div className="warning" role="alert" style={{padding:3}}>
+    {error && <div className="warning" role="alert" style={{padding:2,lineHeight:1.3}}>
       {error}{snapshot && '，仍显示上次结果'}
     </div>}
     <ol className="service-list" aria-label="日志内容" ref={list}>

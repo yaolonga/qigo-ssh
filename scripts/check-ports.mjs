@@ -115,7 +115,7 @@ await checkPreview(async (page,url)=>{
     .map((name,i)=>[name,'读取监听端口',i===0?'失败':'成功']))
   assert.doesNotMatch(await text('.audit-list'),/tide|reef|fe80|127\.0|iproute2|:443|找不到|ss -H/i)
   await click('dialog [aria-label="关闭"]')
-  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0])
+  assert.deepEqual(await page.evaluate(()=>[Object.entries(localStorage),sessionStorage.length]),[[['harbor-ssh.demo.palette','light']],0])
   assert.deepEqual(requests,[])
   console.log('preview: fields, counts, filters, order, refresh, seven view tabs, split focus, empty, missing ss, 5 static audit events, zero requests after load')
 

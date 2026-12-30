@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { address, fingerprintTarget, normalizeFingerprint, pinned, routeFor, type Backend, type Profile } from './api'
 import { Modal } from './Dialogs'
 import { fingerprintCsv, fingerprintFileName, fingerprintFilters, fingerprintJson, fingerprintList,
   type FingerprintFilter, type FingerprintFormat } from './fingerprintList'
+import { fingerprintColumns, nextFingerprintSort, sortFingerprints, type FingerprintColumn, type FingerprintSort } from './fingerprintSort'
 import { Button, Icon } from './Icon'
+
+const columns = Object.keys(fingerprintColumns) as FingerprintColumn[]
 
 type Step =
   | { kind:'paste' | 'reset'; profile:Profile }
@@ -30,6 +33,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
   const [step,setStep] = useState<Step>()
   const [query,search] = useState('')
   const [filter,select] = useState<FingerprintFilter>('all')
+  const [sort,setSort] = useState<FingerprintSort>(null)
   const [draft,setDraft] = useState('')
   const [verified,verify] = useState(false)
   const [busy,wait] = useState(true)
@@ -39,10 +43,16 @@ export function Fingerprints({api,index,inUse,update,close}:{
   const list = useRef<HTMLDivElement>(null)
   const scroll = useRef(0)
 
+  const rows = useMemo(()=>readError ? [] : Array.from(index.values(),profile=>({
+    profile,address:address(profile),fixed:pinned(profile),
+  })),[index,readError])
+  const {matches:filtered,counts} = useMemo(()=>fingerprintList(rows,query,filter),[rows,query,filter])
+  const matches = useMemo(()=>sortFingerprints(filtered,sort),[filtered,sort])
+
   useLayoutEffect(()=>{
     if (list.current) list.current.scrollTop = scroll.current
   },[step])
-  useLayoutEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter])
+  useLayoutEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter,sort])
 
   function change(next?:Step) {
     if (busy) return
@@ -129,13 +139,11 @@ export function Fingerprints({api,index,inUse,update,close}:{
     </Modal>
   }
 
-  const rows = readError ? [] : Array.from(index.values(),profile=>({profile,address:address(profile),fixed:pinned(profile)}))
-  const {matches,counts} = fingerprintList(rows,query,filter)
   const corrupt = counts.invalid > 0
-  const canExport = !busy && matches.length > 0
+  const matchesReady = !busy && matches.length > 0
 
   function download(format:FingerprintFormat) {
-    if (!canExport) return
+    if (!matchesReady) return
     warn('')
     try {
       const csv = format === 'csv'
@@ -175,9 +183,24 @@ export function Fingerprints({api,index,inUse,update,close}:{
         <span role="status">显示 {matches.length} / {counts.all} 条</span>
         {(query || filter !== 'all') && <button onClick={()=>{search('');select('all')}}>清除筛选</button>}
       </div>
+      <div role="group" aria-label="主机指纹排序" style={{flexWrap:'wrap',fontSize:12}}>
+        <button type="button" aria-pressed={!sort} disabled={!matchesReady} title="恢复连接原序"
+          onClick={()=>setSort(null)}>原序</button>
+        {columns.map(column=>{
+          const label = fingerprintColumns[column]
+          const active = sort?.column===column
+          const next = nextFingerprintSort(sort,column)
+          return <button type="button" key={column} data-sort={column} aria-pressed={active}
+            disabled={!matchesReady} style={{paddingInline:6}}
+            aria-label={label+(active ? (sort.descending?'，当前降序':'，当前升序') : '')}
+            title={'按'+label+(next.descending?'降序':'升序')+'排列'+
+              (column==='status'?'，升序依次为已固定、未固定、格式异常，未知状态始终排最后':'')}
+            onClick={()=>setSort(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+        })}
+      </div>
       <div role="group" aria-label="导出匹配的主机指纹" style={{flexWrap:'wrap'}}>
-        <button disabled={!canExport} onClick={()=>download('json')}><Icon name="download" size={14}/>导出 JSON</button>
-        <button disabled={!canExport} onClick={()=>download('csv')}><Icon name="download" size={14}/>导出 CSV</button>
+        <button disabled={!matchesReady} onClick={()=>download('json')}><Icon name="download" size={14}/>导出 JSON</button>
+        <button disabled={!matchesReady} onClick={()=>download('csv')}><Icon name="download" size={14}/>导出 CSV</button>
       </div>
     </div>
     <p role="status">{notice || (api.preview

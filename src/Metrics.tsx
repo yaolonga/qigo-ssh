@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { bytes, metricNames, metrics, percentages, uptime, type Backend, type Hours, type Metric,
   type Profile, type Reading, type Series, type Thresholds, type Trend } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 import { historyStatsFileName, serializeHistoryStats, summarizeHistory,
   type HistoryStats } from './historyStats'
+import { metricGaps, type MetricGaps } from './metricGaps'
 import { formatStatistic, metricReport, metricsCsv } from './metricsExport'
 import { serializeThresholds, thresholdFileName, thresholdSummary, validThresholdPercent } from './thresholdSummary'
 
@@ -128,6 +129,10 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
       {refresh && <><Icon name="pulse" size={17}/><h2>资源监控</h2></>}
       {!refresh && <span>本地记录</span>}
       <span className="grow"/>
+      {s && <div className="updated" title="上次更新">
+        <i className={'dot'+(error?'':' on')}/>
+        <time dateTime={new Date(s.timestamp).toISOString()}>{new Date(s.timestamp).toLocaleTimeString('zh-CN',{hour12:false})}</time>
+      </div>}
       <Button label="告警阈值" icon="bell" onClick={()=>show('limits')}/>
       <Button label={refresh?'刷新状态':'刷新历史'} icon="refresh" disabled={busy}
         onClick={refresh ?? (()=>reload(n=>n+1))}/>
@@ -138,7 +143,16 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
           if (hours!==n) {range(n); problem('')}
         }}>{label}</button>)}
     </div>
-    <HistoryExport history={history} loading={!history && !issue}/>
+    <details className="history-details">
+      <summary><Icon name="down" size={14}/>历史汇总与导出
+        <span className="grow"/>{trend && <span>{trend.count.toLocaleString('zh-CN')} 条采样</span>}
+      </summary>
+      <HistoryExport history={history} loading={!history && !issue}/>
+      <div className="history-tools">
+        <span>本地历史</span>
+        <button className="danger" onClick={()=>{warn('');show('clear')}}><Icon name="trash" size={13}/>清空重建</button>
+      </div>
+    </details>
     {error && <div className="warning">{error}</div>}
     {s?.alertError && <div className="warning">{s.alertError}</div>}
     {historyIssue && <div className="warning history-issue">{historyIssue}</div>}
@@ -152,26 +166,20 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
       const over = s?.high[i]
       return <div key={key} className={'metric '+key+(over?' high':'')}>
         <h3><Icon name={key}/>{key==='disk'?'磁盘 /':key==='cpu'?'CPU 使用率':'内存'}
+          {s && key!=='cpu' && <span className="capacity">
+            {bytes(key==='memory'?s.memoryUsed:s.diskUsed,2)} / {bytes(key==='memory'?s.memoryTotal:s.diskTotal,2)}
+          </span>}
           <strong title={over?'超过告警阈值':s?'当前值':'历史最新值'}>{over && <Icon name="bell" size={13}/>}{percent(value)}</strong>
         </h3>
         {trend && series?.points.length ? <Chart trend={trend} series={series} metric={key} hours={hours}/> : null}
-        {s && key!=='cpu' && <div className="used">
-          {bytes(key==='memory'?s.memoryUsed:s.diskUsed,2)}
-          <span>/ {bytes(key==='memory'?s.memoryTotal:s.diskTotal,2)}</span>
-        </div>}
       </div>
     })}
-    <div className="history-tools">
-      <span>{trend ? trend.count.toLocaleString('zh-CN')+' 条采样' : '本地历史'}</span>
-      <button className="danger" onClick={()=>{warn('');show('clear')}}><Icon name="trash" size={13}/>清空重建</button>
-    </div>
     {s && <>
       <div className="metric">
         <h3><Icon name="pulse"/>平均负载</h3>
         <div className="loads">{s.load.map((value,i)=><div key={i}>{value.toFixed(2)}<small>{[1,5,15][i]} 分钟</small></div>)}</div>
       </div>
-      <div className="metric"><h3><Icon name="time"/>运行时间</h3><div className="uptime">{uptime(s.uptime)}</div></div>
-      <div className="updated"><i className={'dot'+(error?'':' on')}/>更新于 {new Date(s.timestamp).toLocaleTimeString('zh-CN',{hour12:false})}</div>
+      <div className="metric running-time"><h3><Icon name="time"/>运行时间</h3><div className="uptime">{uptime(s.uptime)}</div></div>
     </>}
     {dialog==='limits' && <LimitDialog api={api} close={()=>show(undefined)}/>}
     {dialog==='clear' && <Modal title="清空重建指标历史" close={()=>{if (!clearing) show(undefined)}}>
@@ -229,7 +237,7 @@ function HistoryExport({history,loading}:{history?:History;loading:boolean}) {
     } catch { failSummary(history.hours) }
   }
   return <>
-    {summary && <HistorySummary summary={summary}/>}
+    {summary && report && <HistorySummary summary={summary} rows={report.rows}/>}
     {!history && <div className="hint history-summary-status">{unavailableText}</div>}
     <div className="process-tools">
       <button type="button" disabled={!available} aria-expanded={expanded && available}
@@ -263,12 +271,37 @@ function HistoryExport({history,loading}:{history?:History;loading:boolean}) {
   </>
 }
 
-function HistorySummary({summary}:{summary:HistoryStats}) {
+function intervalLabel(ms:number) {
+  if (ms<1000) return ms+'毫秒'
+  if (ms<60_000) return ms/1000+'秒'
+  if (ms<3_600_000) return Number((ms/60_000).toFixed(1))+'分钟'
+  return Number((ms/3_600_000).toFixed(1))+'小时'
+}
+
+function HistoryQuality({gaps}:{gaps:MetricGaps}) {
+  const {pointCount,expectedCount,medianIntervalMs,gapCount,maxIntervalMs,coverage,longestRun} = gaps
+  if (coverage===null || maxIntervalMs===null) {
+    return <div className="used">数据质量 · {pointCount?'仅 1 个时间点，无法估算':'暂无有效时间点'}</div>
+  }
+  const rate = coverage<0.001 ? '<0.1%' : coverage>0.999 && coverage<1 ? '>99.9%' :
+    Number((coverage*100).toFixed(1))+'%'
+  const detail = `相邻时间点间隔超过中位数（${medianIntervalMs} 毫秒）的 2.5 倍记为缺口。最大间隔 ${maxIntervalMs} 毫秒。`+
+    `首末点间实际 ${pointCount} 个不同时间点，预计 ${expectedCount} 个，最长连续 ${longestRun} 个。`
+  return <div className="trend-stats" role="group" aria-label="趋势点数据质量" title={detail}>
+    <span>数据质量<b>{gapCount ? '缺口 '+gapCount : '无缺口'}</b></span>
+    <span>最大间隔<b>{intervalLabel(maxIntervalMs)}</b></span>
+    <span>覆盖率<b>{rate}</b></span>
+  </div>
+}
+
+function HistorySummary({summary,rows}:{summary:HistoryStats;rows:History['report']['rows']}) {
+  const gaps = useMemo(()=>metricGaps(rows.map(row=>row.timestamp)),[rows])
   const source = summary.reduced
-    ? `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个缩减后趋势点，原始采样数 ${summary.sampleCount.toLocaleString('zh-CN')} 条。`
+    ? `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个缩减后趋势点，原始采样数 ${summary.sampleCount.toLocaleString('zh-CN')} 条。缩减也可能造成趋势点缺口。`
     : `汇总基于已加载的 ${summary.pointCount.toLocaleString('zh-CN')} 个趋势点（全量采样）。`
   return <section className="metric history-summary" aria-label="指标历史汇总">
     <div className="used"><span>指标历史汇总</span><span>{source}</span></div>
+    <HistoryQuality gaps={gaps}/>
     {summary.hasData ? <>
       {(['cpu','memory','disk'] as const).map(metric=>{
         const stat = summary.metrics[metric]
@@ -288,6 +321,7 @@ function HistorySummary({summary}:{summary:HistoryStats}) {
 }
 
 function Chart({trend,series,metric,hours}:{trend:Trend;series:Series;metric:Metric;hours:Hours}) {
+  const fillId = useId()
   const {start,end} = trend
   const {points} = series
   const [cursor,move] = useState<number>()
@@ -299,11 +333,17 @@ function Chart({trend,series,metric,hours}:{trend:Trend;series:Series;metric:Met
     Math.abs(x(a[0])-cursor)<Math.abs(x(b[0])-cursor)?a:b)
   const maxGap = Math.max(60000,span/100)
   const isolated:number[] = []
+  let area = ''
   const line = points.map(([t,v],i)=>{
     const gap = !i || t-points[i-1][0]>maxGap
     // A move without a subsequent line leaves an isolated sample invisible.
     if (gap && (i===points.length-1 || points[i+1][0]-t>maxGap)) isolated.push(i)
-    return (gap?'M':'L')+x(t).toFixed(2)+' '+y(v).toFixed(2)
+    const left = x(t).toFixed(2)
+    const point = left+' '+y(v).toFixed(2)
+    // Close each sampled interval separately so gaps stay empty.
+    area += (gap?'M'+left+' 60':'')+'L'+point
+    if (i===points.length-1 || points[i+1][0]-t>maxGap) area += 'V60Z'
+    return (gap?'M':'L')+point
   }).join(' ')
   return <>
     <svg className="chart" viewBox="0 0 240 60" preserveAspectRatio="none" role="img"
@@ -313,6 +353,13 @@ function Chart({trend,series,metric,hours}:{trend:Trend;series:Series;metric:Met
         move(240*(e.clientX-rect.left)/rect.width)
       }}>
       {[2,30,58].map(y=><path key={y} d={'M0 '+y+' h240'} stroke="var(--line)" strokeDasharray="3 4"/>)}
+      <defs>
+        <linearGradient id={fillId} x1="0" x2="0" y1="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".28"/>
+          <stop offset="1" stopColor="currentColor" stopOpacity=".025"/>
+        </linearGradient>
+      </defs>
+      <path d={area} fill={'url(#'+fillId+')'}/>
       <path className="trend-line" d={line} fill="none" stroke="currentColor" strokeWidth="1.6"
         strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
       {isolated.map(i=><circle key={i} cx={x(points[i][0])} cy={y(points[i][1])} r="1.9" fill="currentColor"/>)}

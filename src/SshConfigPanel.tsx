@@ -2,9 +2,11 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Backend, ImportSummary, SshConfigPreview } from './api'
 import { Modal } from './Dialogs'
 import { Icon } from './Icon'
+import { nextSort, sortSshConfig, sshConfigColumns, type SshConfigColumn, type SshConfigSort } from './sshConfigSort'
 import { sshConfigCsv, sshConfigFileName, sshConfigFilters, sshConfigSummary, type SshConfigFilter } from './sshConfigSummary'
 
 const pageSize = 80
+const columns = Object.keys(sshConfigColumns) as SshConfigColumn[]
 
 export function SshConfigPanel({api,initial,close,done}:{
   api:Backend; initial:SshConfigPreview; close:()=>void; done:(summary:ImportSummary)=>Promise<void>
@@ -15,10 +17,14 @@ export function SshConfigPanel({api,initial,close,done}:{
   const [downloadFailed,setDownloadFailed] = useState(false)
   const [filter,setFilter] = useState<SshConfigFilter>('all')
   const [warningsOnly,setWarningsOnly] = useState(false)
+  const [sort,setSort] = useState<SshConfigSort>(null)
   const [page,setPage] = useState(0)
   const list = useRef<HTMLDivElement>(null)
   const {rows,token,rename,warnings,total} = preview
-  const {counts,matches} = useMemo(()=>sshConfigSummary(rows,filter,warningsOnly),[rows,filter,warningsOnly])
+  const {counts,matches:filtered} = useMemo(()=>sshConfigSummary(rows,filter,warningsOnly),[rows,filter,warningsOnly])
+  const matches = useMemo(()=>sortSshConfig(filtered,sort),[filtered,sort])
+  const disabled = busy || !matches.length
+  const direction = (column:SshConfigColumn)=>sort?.column!==column ? undefined : sort.descending ? 'descending' : 'ascending'
   const count = counts.ready
   const all = count > 0 && rows.every(row=>row.requested || row.blocked)
   const pages = Math.ceil(matches.length/pageSize)
@@ -64,8 +70,13 @@ export function SshConfigPanel({api,initial,close,done}:{
     setDownloadFailed(false)
     go(0)
   }
+  function order(next:SshConfigSort) {
+    setSort(next)
+    setDownloadFailed(false)
+    go(0)
+  }
   function download() {
-    if (busy || !matches.length) return
+    if (disabled) return
     try {
       const blob = new Blob(['\uFEFF',sshConfigCsv(matches)],{type:'text/csv;charset=utf-8'})
       const link = document.createElement('a')
@@ -106,13 +117,28 @@ export function SshConfigPanel({api,initial,close,done}:{
       <span role="status">匹配 {matches.length} 行</span>
       {(filter!=='all' || warningsOnly) && <small>筛选仅影响列表和导出</small>}
       <span className="grow"/>
-      <button type="button" disabled={busy || !matches.length} onClick={download} title="按预览顺序导出所有匹配行，含其他页">
+      <button type="button" disabled={disabled} onClick={download} title="按当前列表顺序导出所有匹配行，含其他页">
         <Icon name="download" size={14}/>导出匹配行 CSV
       </button>
     </div>
     <div className="ssh-import-tools" style={{flexWrap:'wrap'}}>
       <label className="check"><input type="checkbox" checked={all} disabled={busy || !rows.length}
         ref={el=>{if (el) el.indeterminate = count>0 && !all}} onChange={()=>select(rename,'all')}/>全选（含隐藏行）</label>
+      <span className="grow"/>
+      <div className="process-tools" role="group" aria-label="OpenSSH 预览排序" style={{margin:0,fontSize:12}}>
+        排序
+        <button type="button" aria-pressed={sort===null} disabled={disabled} title="恢复预览原序，保留筛选"
+          onClick={()=>order(null)}>原序</button>
+        {columns.map(column=>{
+          const {label,hint} = sshConfigColumns[column]
+          const active = sort?.column===column
+          const next = nextSort(sort,column)
+          return <button type="button" key={column} data-sort={column} aria-pressed={active} disabled={disabled}
+            aria-label={label+(active ? (sort.descending?'降序':'升序') : '')}
+            title={'按'+label+(next.descending?'降序':'升序')+'排列。'+hint}
+            onClick={()=>order(next)}>{label}{active && (sort.descending?' ↓':' ↑')}</button>
+        })}
+      </div>
       <span className="grow"/>
       <label className="check" htmlFor="ssh-conflicts">同名或同一登录目标
         <select id="ssh-conflicts" disabled={busy} value={rename?'rename':'skip'} onChange={e=>select(e.target.value==='rename')}>
@@ -129,7 +155,10 @@ export function SshConfigPanel({api,initial,close,done}:{
       {rows.length===0 ? <div className="hint">未找到可导入的 Host 连接。</div> :
         !matches.length ? <div className="hint">没有匹配的预览行，请调整筛选。</div> :
         <table aria-label="OpenSSH 导入预览">
-          <thead><tr><th>名称</th><th>地址</th><th>端口</th><th>用户名</th><th>跳板机</th></tr></thead>
+          <thead><tr>
+            <th aria-sort={direction('name')}>名称</th><th aria-sort={direction('host')}>地址</th>
+            <th>端口</th><th>用户名</th><th>跳板机</th>
+          </tr></thead>
           {matches.slice(start,start+pageSize).map(({row,index,status})=>{
             const checked = status==='ready'
             return <tbody key={row.line} className={checked?'chosen':''}>

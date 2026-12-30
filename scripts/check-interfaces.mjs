@@ -147,7 +147,7 @@ await checkPreview(async (page,url)=>{
     .map((name,i)=>[name,'读取网络接口',i===0?'失败':'成功']))
   assert.doesNotMatch(await text('.audit-list'),/ens3|ens4|db0|tunnel|192\.0\.2|02:00|db8|no-such-nic|找不到|ip -j/i)
   await click('dialog [aria-label="关闭"]')
-  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0])
+  assert.deepEqual(await page.evaluate(()=>[Object.entries(localStorage),sessionStorage.length]),[[['harbor-ssh.demo.palette','light']],0])
   assert.deepEqual(requests,[])
   console.log('preview: seven clickable views at narrow widths, addresses, counts, search, refresh, split focus, empty, missing ip, 5 static audit events, zero requests after load')
 
