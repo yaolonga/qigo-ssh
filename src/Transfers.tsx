@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { bytes, type Backend, type Progress, type Transfer, type TransferPolicy, type TransferSnapshot } from './api'
+import { Modal } from './Dialogs'
+import { Icon } from './Icon'
+import { transferList, type DirectionFilter, type TransferFilter } from './transferList'
+
+const phases = { all:'全部', waiting:'等待', running:'传输中', completed:'已完成', failed:'失败', cancelled:'已取消' }
+const directions = { all:'全部方向', upload:'上传', download:'下载' }
+const phaseFilters = Object.keys(phases) as TransferFilter[]
+const directionFilters = Object.keys(directions) as DirectionFilter[]
+const policies = { skip:'跳过', overwrite:'覆盖', rename:'自动重命名' }
+const pending = (r:Transfer) => r.phase === 'waiting' || r.phase === 'running'
+
+export function useTransfers(api:Backend) {
+  const [snapshot,set] = useState<TransferSnapshot>()
+  const [error,warn] = useState<Error>()
+  const request = useRef(0)
+  const refresh = useCallback(async()=>{
+    const token = ++request.current
+    try {
+      const next = await api.invoke('transfer_status',undefined)
+      if (request.current===token) { set(next); warn(undefined) }
+    } catch (e) {
+      if (request.current===token) warn(new Error(String(e)))
+    }
+  },[api])
+  const rows = snapshot?.rows ?? []
+  const active = rows.filter(pending).length
+  const conflict = rows.find(r=>r.conflict)
+  // The dialog can be closed while work continues or a session disconnects.
+  useEffect(()=>{
+    if (!active && !error) return
+    const timer = window.setTimeout(()=>void refresh(),error?2000:conflict?480:250)
+    return ()=>window.clearTimeout(timer)
+  },[snapshot,active,conflict,error,refresh])
+
+  const uploaded = new Map<string,string>()
+  for (const r of rows) if (r.direction==='upload' && r.phase==='completed') uploaded.set(r.sessionId,r.id)
+  return {rows, progress:snapshot?.progress, active, conflict, uploaded, refresh, error:error?.message}
+}
+type State = ReturnType<typeof useTransfers>
+
+export function TransferButton({state,open}:{state:State; open:()=>void}) {
+  const {active,rows,conflict,progress,error} = state
+  const note = error ? '读取失败' : conflict ? '同名待处理'
+    : active ? active+' 项'+(progress?.percent==null ? '' : ' · '+progress.percent+'%')
+    : rows.some(r=>r.phase==='failed') ? '有失败' : rows.length || ''
+  return <button className={'queue-button'+(error||conflict?' attention':active?' success':'')}
+    aria-label="传输队列" onClick={open}><Icon name="forward" size={14}/>传输队列 {note}</button>
+}
+
+function Meter({value:p,title}:{value:Progress; title:string}) {
+  const amount = p.bytes.toLocaleString('zh-CN')+' 字节'+(p.total==null?'':' / '+p.total.toLocaleString('zh-CN')+' 字节')
+  return <div className="transfer-meter" title={amount}>
+    <div><span>{bytes(p.bytes)} / {p.total==null?'大小未知':bytes(p.total)}</span>
+      <span>{bytes(p.speed)}/s</span><b>{p.percent==null?'—':p.percent+'%'}</b></div>
+    <progress aria-label={title} max={100} value={p.percent ?? undefined}/>
+  </div>
+}
+
+function Conflict({row,busy,resolve}:{row:Transfer; busy:boolean; resolve:(policy:TransferPolicy,all:boolean)=>void}) {
+  const [policy,choose] = useState<TransferPolicy>('skip')
+  const [all,apply] = useState(false)
+  return <div className="transfer-conflict">
+    <strong><bdi>{row.serverName}</bdi> · {directions[row.direction]}目标已存在同名文件「<bdi title={row.destination}>{row.destination}</bdi>」</strong>
+    <div>
+      <select aria-label="冲突处理" value={policy} onChange={e=>choose(e.target.value as TransferPolicy)}>
+        {Object.entries(policies).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+      </select>
+      <label className="check"><input type="checkbox" checked={all} onChange={e=>apply(e.target.checked)}/>本批冲突全部应用</label>
+      <button className={policy==='overwrite'?'remove':'primary'} disabled={busy}
+        onClick={()=>resolve(policy,all)}>确认{policies[policy]}</button>
+    </div>
+  </div>
+}
+
+export function Transfers({api,state,close}:{api:Backend; state:State; close:()=>void}) {
+  const [busy,wait] = useState(false)
+  const [error,warn] = useState('')
+  const [query,search] = useState('')
+  const [filter,select] = useState<TransferFilter>('all')
+  const [direction,setDirection] = useState<DirectionFilter>('all')
+  const list = useRef<HTMLDivElement>(null)
+  const {rows,progress,conflict,refresh} = state
+  const {counts,matches,hiddenConflicts} = useMemo(()=>transferList(rows,query,filter,direction),
+    [rows,query,filter,direction])
+  useEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter,direction])
+  function resetFilters() {
+    search(''); select('all'); setDirection('all')
+  }
+  async function act(fn:()=>Promise<void>) {
+    if (busy) return
+    wait(true); warn('')
+    try { await fn() } catch (e) { warn(String(e)) }
+    finally { await refresh(); wait(false) }
+  }
+  return <Modal title="SFTP 传输队列" className="transfer-panel" close={close}>
+    <div className="transfer-total">
+      <div><strong>总进度 · 已完成 {counts.completed} / {rows.length}</strong><small>字节统计不含失败和已取消的任务</small></div>
+      {progress && <Meter value={progress} title="总进度"/>}
+    </div>
+    {(error || state.error) && <div role="alert" className="warning">{error || state.error}</div>}
+    {conflict && <Conflict key={conflict.id} row={conflict} busy={busy} resolve={(policy,all)=>
+      void act(()=>api.invoke('resolve_transfer',{id:conflict.id,policy,all}))}/>}
+    <div className="snippet-tools">
+      <label className="search">
+        <Icon name="search"/>
+        <input type="search" aria-label="搜索文件名、目标名或连接名" placeholder="搜索文件名、目标名或连接名"
+          autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
+      </label>
+      <div className="process-tools" role="group" aria-label="筛选传输方向">
+        {directionFilters.map(key=><button key={key} aria-pressed={direction===key}
+          onClick={()=>setDirection(key)}>{directions[key]}</button>)}
+      </div>
+    </div>
+    <div className="process-tools" role="group" aria-label="筛选传输状态">
+      {phaseFilters.map(key=><button key={key} aria-pressed={filter===key}
+        onClick={()=>select(key)}>{phases[key]} {counts[key]}</button>)}
+      <small role="status">显示 {matches.length} / 共 {counts.all} 项</small>
+    </div>
+    {(query || filter!=='all' || direction!=='all') && <div className="snippet-tools">
+      <small className="grow" role="status">
+        {hiddenConflicts>0 && <>有 {hiddenConflicts} 项同名冲突被筛选隐藏，可在上方处理。</>}
+        清除操作仍针对完整队列。
+      </small>
+      <button className="reset-filters" onClick={resetFilters}>清除筛选</button>
+    </div>}
+    <div className="transfer-list" ref={list}>
+      {matches.map(r=><div className={'transfer-row '+r.phase} key={r.id}>
+        <Icon name={r.direction} size={17}/>
+        <div className="transfer-name">
+          <strong title={r.name}><bdi>{r.name}</bdi></strong>
+          {r.name!==r.destination && <small title={r.destination}>→ <bdi>{r.destination}</bdi></small>}
+          <small title={r.serverName}>{directions[r.direction]} · <bdi>{r.serverName}</bdi></small>
+        </div>
+        <Meter value={r.progress} title={r.name+' 进度'}/>
+        <span className="transfer-phase">{r.conflict?'等待选择':phases[r.phase]}</span>
+        {r.cancellable && <button disabled={busy} aria-label={'取消 '+r.name}
+          onClick={()=>void act(()=>api.invoke('cancel_transfer',{id:r.id}))}>取消</button>}
+        {r.retryable && <button disabled={busy} aria-label={'重试 '+r.name}
+          onClick={()=>void act(()=>api.invoke('retry_transfer',{id:r.id}))}>重试</button>}
+        {r.reason && <small className="transfer-reason">{r.reason}{r.phase==='failed' && !r.retryable && ' · 原连接已断开，请重新选择文件'}</small>}
+      </div>)}
+      {rows.length>0 && !matches.length && <div className="hint">没有匹配的传输任务</div>}
+      {!rows.length && <div className="hint">{progress?'暂无传输任务':'正在读取队列…'}</div>}
+    </div>
+    <small>{api.preview ? '演示模式仅模拟文件。上传示例中的 retry.zip 首次传输会失败，可点击重试。'
+      : '同一连接按顺序传输。上传中止可能留下 .part 文件，下载中止会清理临时文件。'}</small>
+    <footer>
+      <button disabled={busy || !counts.completed} onClick={()=>void act(()=>api.invoke('clear_transfers',{finished:false}))}>清除已完成</button>
+      <button disabled={busy || !rows.some(r=>!pending(r))}
+        onClick={()=>void act(()=>api.invoke('clear_transfers',{finished:true}))}>清除所有已结束</button>
+      <span className="grow"/>
+      <button onClick={close}>收起队列</button>
+    </footer>
+  </Modal>
+}

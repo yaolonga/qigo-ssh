@@ -1,0 +1,269 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { bytes, metricNames, metrics, percentages, uptime, type Backend, type Hours, type Metric,
+  type Profile, type Reading, type Series, type Thresholds, type Trend } from './api'
+import { Modal } from './Dialogs'
+import { Button, Icon } from './Icon'
+
+const ranges = [[1,'1 小时'], [24,'24 小时'], [168,'7 天']] as const
+const clock = new Intl.DateTimeFormat('zh-CN',{ hour:'2-digit',minute:'2-digit',hourCycle:'h23' })
+const date = new Intl.DateTimeFormat('zh-CN',{ month:'2-digit',day:'2-digit' })
+const fullTime = (t:number) => new Date(t).toLocaleString('zh-CN',{hour12:false})
+const percent = (n:number) => n.toFixed(1)+'%'
+
+type Notice = { text:string; warning:boolean }
+type Report = (notice:Notice)=>void
+
+// Keep concurrent alerts separate from transient terminal and file messages.
+export function useMetricNotices() {
+  const [messages,set] = useState<(Notice & {id:number})[]>([])
+  const sequence = useRef(0)
+  const dismiss = useCallback((id:number)=>set(list=>list.filter(m=>m.id!==id)),[])
+  const report = useCallback((notice:Notice)=>{
+    const id = ++sequence.current
+    set(list=>[...list,{...notice,id}])
+    window.setTimeout(()=>dismiss(id),8000)
+  },[dismiss])
+  const notices = <div className="metric-notices">
+    {messages.map(m=><div key={m.id} role={m.warning?'alert':'status'} className={m.warning?'over':'recovered'}>
+      <Icon name={m.warning?'bell':'check'}/><span>{m.text}</span>
+      <Button icon="close" label="关闭指标提示" onClick={()=>dismiss(m.id)}/>
+    </div>)}
+  </div>
+  return {notices,report}
+}
+
+type Props = { api:Backend; profile:Profile }
+
+// One timer per live tab. Closing the panel only unmounts the history view.
+export function Metrics({ api,profile,sessionId,visible,report }:Props & {
+  sessionId:string; visible:boolean; report:Report
+}) {
+  const [reading,update] = useState<Reading>()
+  const [error,warn] = useState('')
+  const [busy,wait] = useState(true)
+  const [tick,refresh] = useState(0)
+  const lastIssue = useRef('')
+  useEffect(()=>{
+    let cancelled = false, timer = 0
+    async function sample() {
+      wait(true)
+      try {
+        const next = await api.invoke('get_status',{sessionId})
+        if (cancelled) return
+        update(next); warn('')
+        const issue = [next.historyError,next.alertError].filter(Boolean).join(' · ')
+        if (issue && lastIssue.current!==issue) report({warning:true,text:profile.name+' · '+issue})
+        lastIssue.current = issue
+        for (const change of next.changes) {
+          const text = profile.name+' · '+metricNames[change.metric]+(change.high?' 超限':' 已恢复')+
+            ' · 当前 '+change.value.toFixed(2)+'% · 阈值 '+change.threshold+'%'
+          report({text,warning:change.high})
+        }
+      } catch (e) { if (!cancelled) warn(String(e)) }
+      finally {
+        if (!cancelled) {
+          wait(false)
+          timer = window.setTimeout(sample,5000)
+        }
+      }
+    }
+    void sample()
+    return ()=>{ cancelled=true; clearTimeout(timer) }
+  },[api,sessionId,profile.name,tick,report])
+  if (!visible) return null
+  return <div className="metric-body">
+    <MetricPanel api={api} profile={profile} reading={reading} error={error}
+      busy={busy} refresh={()=>refresh(n=>n+1)}/>
+  </div>
+}
+
+export function HistoryDialog({api,profile,close}:Props & {close:()=>void}) {
+  return <Modal title="指标历史" className="history-dialog" close={close}>
+    <div className="history-name"><Icon name="server"/>{profile.name}</div>
+    <MetricPanel api={api} profile={profile}/>
+  </Modal>
+}
+
+function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
+  reading?:Reading; error?:string; busy?:boolean; refresh?:()=>void
+}) {
+  const id = profile.id
+  const [hours,range] = useState<Hours>(1)
+  const [trend,setTrend] = useState<Trend>()
+  const [issue,problem] = useState('')
+  const [tick,reload] = useState(0)
+  const [dialog,show] = useState<'clear'|'limits'>()
+  const [clearing,wait] = useState(false)
+  const [clearError,warn] = useState('')
+  const [clearedAt,cleared] = useState<Reading>()
+  useEffect(()=>{
+    let cancelled = false
+    api.invoke('metric_history',{id,hours}).then(data=>{
+      if (!cancelled) {setTrend(data); problem('')}
+    }).catch(e=>{if (!cancelled) {setTrend(undefined); problem(String(e))}})
+    return ()=>{cancelled=true}
+  },[api,id,hours,s,tick])
+  async function clear() {
+    wait(true); warn('')
+    try {
+      await api.invoke('clear_metric_history',{id})
+      show(undefined); setTrend(undefined); problem(''); cleared(s); reload(n=>n+1)
+    } catch (e) { warn(String(e)) }
+    finally { wait(false) }
+  }
+  const current = s && percentages(s)
+  const historyIssue = issue || (clearedAt!==s && s?.historyError)
+  return <>
+    <div className="metric-heading">
+      {refresh && <><Icon name="pulse" size={17}/><h2>资源监控</h2></>}
+      {!refresh && <span>本地记录</span>}
+      <span className="grow"/>
+      <Button label="告警阈值" icon="bell" onClick={()=>show('limits')}/>
+      <Button label={refresh?'刷新状态':'刷新历史'} icon="refresh" disabled={busy}
+        onClick={refresh ?? (()=>reload(n=>n+1))}/>
+    </div>
+    <div className="range" role="group" aria-label="历史时间范围">
+      {ranges.map(([n,label])=><button key={n} aria-pressed={hours===n} onClick={()=>{
+        if (hours!==n) {range(n); setTrend(undefined); problem('')}
+      }}>{label}</button>)}
+    </div>
+    {error && <div className="warning">{error}</div>}
+    {s?.alertError && <div className="warning">{s.alertError}</div>}
+    {historyIssue && <div className="warning history-issue">{historyIssue}</div>}
+    {!s && busy && <div className="hint">正在采样…</div>}
+    {!issue && !trend && <div className="hint">正在读取历史…</div>}
+    {trend && !trend.count && <div className="hint empty-history">所选时段暂无指标历史</div>}
+    {metrics.map((key,i)=>{
+      const series = trend?.series?.[i]
+      const value = current?.[i] ?? series?.latest
+      if (value===undefined) return null
+      const over = s?.high[i]
+      return <div key={key} className={'metric '+key+(over?' high':'')}>
+        <h3><Icon name={key}/>{key==='disk'?'磁盘 /':key==='cpu'?'CPU 使用率':'内存'}
+          <strong title={over?'超过告警阈值':s?'当前值':'历史最新值'}>{over && <Icon name="bell" size={13}/>}{percent(value)}</strong>
+        </h3>
+        {trend && series && <Chart trend={trend} series={series} metric={key} hours={hours}/>}
+        {s && key!=='cpu' && <div className="used">
+          {bytes(key==='memory'?s.memoryUsed:s.diskUsed,2)}
+          <span>/ {bytes(key==='memory'?s.memoryTotal:s.diskTotal,2)}</span>
+        </div>}
+      </div>
+    })}
+    <div className="history-tools">
+      <span>{trend ? trend.count.toLocaleString('zh-CN')+' 条采样' : '本地历史'}</span>
+      <button className="danger" onClick={()=>{warn('');show('clear')}}><Icon name="trash" size={13}/>清空重建</button>
+    </div>
+    {s && <>
+      <div className="metric">
+        <h3><Icon name="pulse"/>平均负载</h3>
+        <div className="loads">{s.load.map((value,i)=><div key={i}>{value.toFixed(2)}<small>{[1,5,15][i]} 分钟</small></div>)}</div>
+      </div>
+      <div className="metric"><h3><Icon name="time"/>运行时间</h3><div className="uptime">{uptime(s.uptime)}</div></div>
+      <div className="updated"><i className={'dot'+(error?'':' on')}/>更新于 {new Date(s.timestamp).toLocaleTimeString('zh-CN',{hour12:false})}</div>
+    </>}
+    {dialog==='limits' && <LimitDialog api={api} close={()=>show(undefined)}/>}
+    {dialog==='clear' && <Modal title="清空重建指标历史" close={()=>{if (!clearing) show(undefined)}}>
+      <p>确定清空「{profile.name}」全部时段的指标历史？清空后无法撤销。告警设置和审计日志将保留，下次成功采样时重新记录。</p>
+      {clearError && <div role="alert" className="warning">{clearError}</div>}
+      <footer><button autoFocus disabled={clearing} onClick={()=>show(undefined)}>取消</button>
+        <button className="remove" disabled={clearing} onClick={()=>void clear()}>确认清空</button></footer>
+    </Modal>}
+  </>
+}
+
+function Chart({trend,series,metric,hours}:{trend:Trend;series:Series;metric:Metric;hours:Hours}) {
+  const {start,end} = trend
+  const {points} = series
+  const [cursor,move] = useState<number>()
+  const times = (t:number)=>(hours===1?'':date.format(t)+' ')+clock.format(t)
+  const span = Math.max(1,end-start)
+  const x = (t:number)=>240*(t-start)/span
+  const y = (value:number)=>58-value*.56
+  const selected = cursor==null ? points[points.length-1] : points.reduce((a,b)=>
+    Math.abs(x(a[0])-cursor)<Math.abs(x(b[0])-cursor)?a:b)
+  const maxGap = Math.max(60000,span/100)
+  const isolated:number[] = []
+  const line = points.map(([t,v],i)=>{
+    const gap = !i || t-points[i-1][0]>maxGap
+    // A move without a subsequent line leaves an isolated sample invisible.
+    if (gap && (i===points.length-1 || points[i+1][0]-t>maxGap)) isolated.push(i)
+    return (gap?'M':'L')+x(t).toFixed(2)+' '+y(v).toFixed(2)
+  }).join(' ')
+  return <>
+    <svg className="chart" viewBox="0 0 240 60" preserveAspectRatio="none" role="img"
+      aria-label={metricNames[metric]+'使用率趋势，纵轴 0 到 100%'} onPointerLeave={()=>move(undefined)}
+      onPointerMove={e=>{
+        const rect=e.currentTarget.getBoundingClientRect()
+        move(240*(e.clientX-rect.left)/rect.width)
+      }}>
+      {[2,30,58].map(y=><path key={y} d={'M0 '+y+' h240'} stroke="var(--line)" strokeDasharray="3 4"/>)}
+      <path className="trend-line" d={line} fill="none" stroke="currentColor" strokeWidth="1.6"
+        strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
+      {isolated.map(i=><circle key={i} cx={x(points[i][0])} cy={y(points[i][1])} r="1.9" fill="currentColor"/>)}
+      {cursor!=null && <path d={'M'+x(selected[0])+' 0v60'} stroke="currentColor" opacity=".6" strokeDasharray="2 2"/>}
+      <circle cx={x(selected[0])} cy={y(selected[1])} r="2.6" fill="currentColor"/>
+    </svg>
+    <div className="chart-labels">
+      {cursor==null ? <><time title={fullTime(start)}>{times(start)}</time><time title={fullTime(end)}>{times(end)}</time></> :
+        <><time>{fullTime(selected[0])}</time><b>{percent(selected[1])}</b></>}
+    </div>
+    <div className="trend-stats">
+      <span>峰值<b>{percent(series.peak)}</b></span>
+      <span>均值<b>{percent(series.mean)}</b></span>
+      <span title={fullTime(points[points.length-1][0])}>最新<b>{percent(series.latest)}</b></span>
+    </div>
+  </>
+}
+
+function LimitDialog({api,close}:{api:Backend;close:()=>void}) {
+  const [settings,set] = useState<Thresholds>()
+  const [error,warn] = useState('')
+  const [busy,wait] = useState(false)
+  const [reset,ask] = useState(false)
+  useEffect(()=>{
+    api.invoke('metric_thresholds',undefined).then(set).catch(e=>warn(String(e)))
+  },[api])
+  async function save() {
+    if (!settings || busy) return
+    if (metrics.some(key=>{
+      const n = settings[key].percent
+      return !Number.isInteger(n) || n<1 || n>100
+    })) { warn('告警阈值必须为 1 到 100 的整数'); return }
+    wait(true)
+    try {await api.invoke('save_metric_thresholds',{thresholds:settings}); close()}
+    catch (e) {warn(String(e));wait(false)}
+  }
+  async function restore() {
+    wait(true)
+    try {
+      await api.invoke('reset_metric_thresholds',undefined)
+      set(await api.invoke('metric_thresholds',undefined)); warn(''); ask(false)
+    } catch (e) {warn(String(e))}
+    finally {wait(false)}
+  }
+  return <Modal title="告警阈值" className="limits" close={()=>{if (!busy) close()}}>
+    <p>对所有连接生效。使用率高于阈值时在客户端内告警，回落到阈值或以下时提示已恢复。下次采样生效。</p>
+    {settings && <form id="limit-form" noValidate onSubmit={e=>{e.preventDefault();void save()}}>
+      {metrics.map(key=>{
+        const limit=settings[key]
+        const patch=(v:Partial<typeof limit>)=>set({...settings,[key]:{...limit,...v}})
+        return <div key={key} className="limit-row">
+          <label className="check"><input type="checkbox" checked={limit.enabled} aria-label={metricNames[key]+' 告警'}
+            onChange={e=>patch({enabled:e.target.checked,percent:!e.target.checked &&
+              (!Number.isInteger(limit.percent) || limit.percent<1 || limit.percent>100)?90:limit.percent})}/>
+            <Icon name={key}/>{metricNames[key]}</label>
+          <input type="number" aria-label={metricNames[key]+' 阈值'} required min="1" max="100" step="1"
+            value={limit.percent || ''} disabled={!limit.enabled} onChange={e=>patch({percent:Number(e.target.value)})}/><span>%</span>
+        </div>
+      })}
+    </form>}
+    {error && <div className="warning" role="alert">{error}</div>}
+    {!settings && !error && <div className="hint">正在读取设置…</div>}
+    {reset && <p>重置会覆盖原设置，三个指标将全部开启并设为 90%。</p>}
+    <footer>
+      <button disabled={busy} onClick={close}>取消</button>
+      {settings ? <button key="save" className="primary" type="submit" form="limit-form" disabled={busy}>保存设置</button> :
+        error && <button key="reset" className="remove" type="button" disabled={busy} onClick={()=>reset?void restore():ask(true)}>{reset?'确认重置':'重置设置'}</button>}
+    </footer>
+  </Modal>
+}

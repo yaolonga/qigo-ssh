@@ -1,0 +1,167 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { address, fingerprintTarget, normalizeFingerprint, pinned, routeFor, type Backend, type Profile } from './api'
+import { Modal } from './Dialogs'
+import { Button, Icon } from './Icon'
+
+type Step =
+  | { kind:'paste' | 'reset'; profile:Profile }
+  | { kind:'import'; profile:Profile; pin:string }
+
+function Identity({profile:p}:{profile:Profile}) {
+  return <div className="pin-identity"><strong>{p.name}</strong><span>{address(p)}</span></div>
+}
+
+function Hops({profile,index}:{profile:Profile; index:Map<string,Profile>}) {
+  if (!profile.jumpProfileId) return null
+  const path = routeFor(profile,index).slice(0,-1)
+  return <ol className="pin-hops" aria-label="跳板链">
+    {path.map((hop,i)=><li key={hop.id} title={address(hop)}>
+      第 {i+1} 跳 · {hop.name}
+      <span className={pinned(hop)?'success':'pin-missing'}>{pinned(hop)?'已固定':hop.fingerprint == null?'未固定':'格式异常'}</span>
+    </li>)}
+  </ol>
+}
+
+export function Fingerprints({api,index,inUse,update,close}:{
+  api:Backend; index:Map<string,Profile>; inUse:Set<string>; update:(profiles:Profile[])=>void; close:()=>void
+}) {
+  const [step,setStep] = useState<Step>()
+  const [query,search] = useState('')
+  const [draft,setDraft] = useState('')
+  const [verified,verify] = useState(false)
+  const [busy,wait] = useState(true)
+  const [readError,setReadError] = useState('')
+  const [error,warn] = useState('')
+  const [notice,announce] = useState('')
+  const list = useRef<HTMLDivElement>(null)
+  const scroll = useRef(0)
+
+  useLayoutEffect(()=>{
+    if (list.current) list.current.scrollTop = scroll.current
+  },[step])
+
+  function change(next?:Step) {
+    if (busy) return
+    if (list.current) scroll.current = list.current.scrollTop
+    setStep(next); warn(''); announce(''); verify(false); setDraft('')
+  }
+  const back = () => change()
+
+  const refresh = useCallback(async()=>{
+    wait(true); warn(''); announce('')
+    try {
+      update(await api.invoke('list_servers',undefined))
+      setReadError('')
+    } catch (e) { setReadError(String(e)) }
+    finally { wait(false) }
+  },[api,update])
+  useEffect(()=>{ void refresh() },[refresh])
+
+  async function copy(p:Profile) {
+    if (!p.fingerprint || !pinned(p)) return
+    warn(''); announce('')
+    if (api.preview) { announce('演示模式 · 已模拟复制指纹，未写入系统剪贴板。'); return }
+    try {
+      await navigator.clipboard.writeText(p.fingerprint)
+      announce('已复制「' + p.name + '」的主机指纹。')
+    } catch { warn('无法写入剪贴板，请选中指纹手动复制。') }
+  }
+
+  function review(profile:Profile) {
+    warn(''); announce('')
+    try {
+      const pin = normalizeFingerprint(draft)
+      if (profile.fingerprint === pin) {
+        back(); announce('「' + profile.name + '」的指纹相同，未作更改。')
+      } else if (profile.fingerprint != null) {
+        warn('与已固定指纹不同。请先独立核实密钥轮换，再重置原指纹。')
+      } else change({kind:'import',profile,pin})
+    } catch (e) { warn(e instanceof Error ? e.message : String(e)) }
+  }
+
+  async function confirm() {
+    if (!step || step.kind === 'paste' || busy || (step.kind === 'import' && !verified)) return
+    const target = fingerprintTarget(step.profile)
+    wait(true); warn('')
+    try {
+      const profiles = step.kind === 'import'
+        ? await api.invoke('import_fingerprint',{target,fingerprint:step.pin})
+        : await api.invoke('reset_fingerprint',{target})
+      update(profiles)
+      setStep(undefined)
+      announce('「' + target.name + '」指纹已' + (step.kind === 'reset'?'重置':'导入') + '，未发起连接。')
+    } catch (e) { warn(String(e)) }
+    finally { wait(false) }
+  }
+
+  const warning = error && <div className="warning" role="alert">{error}</div>
+  if (step?.kind === 'paste') return <Modal key="paste" title="手动导入主机指纹" className="pin-dialog" close={back}>
+    <Identity profile={step.profile}/>
+    <p>仅粘贴经独立可信渠道核实的 OpenSSH 指纹。允许末尾一个 =，请勿包含空格、换行或公钥正文。</p>
+    <label>SHA-256 指纹
+      <textarea autoFocus autoComplete="off" autoCapitalize="off" spellCheck={false} rows={2} placeholder="SHA256:…"
+        value={draft} onChange={e=>{setDraft(e.target.value);warn('')}}/>
+    </label>
+    {step.profile.fingerprint && <p>此连接已有固定指纹，只能比较。更换前需先重置。</p>}
+    {warning}
+    <footer><button onClick={back}>取消</button>
+      <button className="primary" onClick={()=>review(step.profile)}>核对指纹</button></footer>
+  </Modal>
+
+  if (step) {
+    const reset = step.kind === 'reset'
+    return <Modal key={step.kind} title={reset?'重置主机指纹':'确认导入主机指纹'} className="pin-dialog" close={back}>
+      <Identity profile={step.profile}/>
+      <code>{step.kind === 'import' ? step.pin : step.profile.fingerprint}</code>
+      {reset ? <p>请先通过独立渠道确认主机密钥确已轮换。下次直连必须重新核对指纹。重新固定前，使用此主机的跳板连接、端口转发和 MCP 访问都会被拒绝。</p>
+        : <p>导入后会按上方指纹核验主机，指纹不符将拒绝连接。请逐字符核实主机地址和指纹。</p>}
+      <p>将撤销此连接及所有下游连接的 MCP 授权。不会自动连接或接受其他指纹。</p>
+      {!reset && <label className="check"><input type="checkbox" checked={verified} onChange={e=>verify(e.target.checked)}/>
+        我已通过独立可信渠道核实此指纹</label>}
+      {warning}
+      <footer><button autoFocus disabled={busy} onClick={back}>取消</button>
+        <button className={reset?'remove':'primary'} disabled={busy || (!reset && !verified)}
+          onClick={()=>void confirm()}>{reset?'确认重置':'确认导入'}</button></footer>
+    </Modal>
+  }
+
+  const servers = readError ? [] : [...index.values()]
+  const corrupt = servers.some(p=>p.fingerprint != null && !pinned(p))
+  const needle = query.toLowerCase().trim()
+  const matches = servers.filter(p=>(p.name+' '+address(p)).toLowerCase().includes(needle))
+  return <Modal key="list" title="主机指纹" className="pin-panel" close={()=>{if (!busy) close()}}>
+    <div className="snippet-tools">
+      <div className="search"><Icon name="search"/>
+        <input type="search" aria-label="搜索指纹列表" placeholder="搜索连接、用户名或地址" value={query}
+          onChange={e=>{search(e.target.value);list.current?.scrollTo(0,0)}}/>
+      </div>
+      {!readError && <span>已固定 {servers.filter(pinned).length} / {servers.length}</span>}
+      <Button icon="refresh" label="刷新指纹列表" disabled={busy} onClick={()=>void refresh()}/>
+    </div>
+    <p role="status">{notice || (api.preview?'演示模式 · 仅在本页模拟，刷新后还原。':'仅显示本地保存的 SHA-256 指纹。请通过独立可信渠道核实变更。')}</p>
+    {corrupt && <div className="warning" role="alert">servers.json 中有无效指纹，请备份并修复原文件后刷新。</div>}
+    {readError && <div className="warning" role="alert">{readError}</div>}
+    {warning}
+    <div className="pin-list" ref={list}>
+      {!matches.length && !readError && <div className="hint">{busy?'正在读取指纹…':needle?'没有匹配的连接':'尚未添加服务器'}</div>}
+      {matches.map(p=>{
+        const fixed = pinned(p)
+        const locked = busy || inUse.has(p.id) || corrupt
+        return <article key={p.id} className="pin-row" aria-label={p.name}>
+          <div className="pin-head">
+            <Identity profile={p}/>
+            {inUse.has(p.id) && <small>请先断开会话或停止转发</small>}
+            <button className="pin-import" disabled={locked} onClick={()=>change({kind:'paste',profile:p})}>
+              <Icon name="upload" size={14}/>导入</button>
+            {fixed && <button className="danger" disabled={locked} onClick={()=>change({kind:'reset',profile:p})}>重置</button>}
+          </div>
+          {fixed ? <div className="pin-value">
+            <Icon name="shield" size={15}/><code>{p.fingerprint}</code>
+            <Button label={'复制「'+p.name+'」的指纹'} icon="copy" onClick={()=>void copy(p)}/>
+          </div> : <div className="pin-missing">{p.fingerprint == null?'未固定，首次连接时确认':'指纹格式异常'}</div>}
+          <Hops profile={p} index={index}/>
+        </article>
+      })}
+    </div>
+  </Modal>
+}

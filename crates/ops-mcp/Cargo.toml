@@ -1,0 +1,11 @@
+[package]
+name = "ops-mcp"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ops-ssh = { path = "../ops-ssh" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

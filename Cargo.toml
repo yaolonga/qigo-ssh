@@ -1,0 +1,4 @@
+[workspace]
+members = ["crates/ops-core"]
+exclude = ["crates/ops-ssh", "crates/ops-mcp", "src-tauri"]
+resolver = "2"
