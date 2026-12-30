@@ -4,6 +4,7 @@ mod containers;
 mod filesystems;
 mod forwards;
 mod interfaces;
+mod journal;
 mod ports;
 mod processes;
 mod reachability;
@@ -14,6 +15,7 @@ pub use containers::Container;
 pub use filesystems::Filesystem;
 pub use forwards::{ForwardState, ForwardStatus, Forwards};
 pub use interfaces::NetworkInterface;
+pub use journal::JournalEntry;
 pub use ports::ListeningPort;
 pub use processes::Process;
 pub use reachability::{Reachability, ReachabilityError};
@@ -48,6 +50,16 @@ impl Keychain for NoKeychain {
 pub struct Remote {
     session: Session,
     _bridges: bridge::Bridges,
+    journal_units: journal::Units,
+}
+
+// Only static commands and the validated journal template can reach exec.
+trait ChannelCommand {
+    fn command(&self) -> &str;
+}
+
+impl ChannelCommand for &'static str {
+    fn command(&self) -> &str { self }
 }
 
 // Keep diagnostics local even if the peer sent a detailed SSH error message.
@@ -114,7 +126,7 @@ impl Remote {
         let bridges = bridge::Bridges::default();
         let session = Self::establish(route, secrets,
             |profile, via| Self::handshake(profile, via, &bridges, cancel), Self::authenticate)?;
-        Ok(Self { session, _bridges: bridges })
+        Ok(Self { session, _bridges: bridges, journal_units: Default::default() })
     }
 
     fn establish<S>(
@@ -157,13 +169,13 @@ impl Remote {
         self.run_with_reader(command, |channel| limited_output(channel))
     }
 
-    fn run_with_reader(&self, command: &'static str,
+    fn run_with_reader(&self, command: impl ChannelCommand,
                        read: impl FnOnce(&mut Channel) -> Result<String>) -> Result<(String, i32)> {
         let mut channel = self.session.channel_session()
             .map_err(|e| command_error(e, "无法打开命令通道"))?;
         channel.handle_extended_data(ExtendedData::Merge)
             .map_err(|e| command_error(e, "无法设置命令通道"))?;
-        channel.exec(command).map_err(|e| command_error(e, "服务器拒绝执行命令，请检查权限"))?;
+        channel.exec(command.command()).map_err(|e| command_error(e, "服务器拒绝执行命令，请检查权限"))?;
         let output = read(&mut channel)?;
         channel.wait_close().map_err(|e| command_error(e, "命令通道关闭失败"))?;
         let code = channel.exit_status().map_err(|e| command_error(e, "无法读取命令退出状态"))?;

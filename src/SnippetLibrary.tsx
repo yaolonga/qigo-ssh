@@ -2,12 +2,99 @@ import { useEffect, useRef, useState } from 'react'
 import type { Backend, Snippet, SnippetDraft } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
-import { examples, snippetError } from './snippet'
+import {
+  examples, readSnippetFile, saveSnippetImport, serializeSnippets, snippetError,
+  snippetLimit, type SnippetPreview,
+} from './snippet'
 import { utf8Length } from './commandText'
 
 type Text = Omit<SnippetDraft,'id'>
 const disconnected = '当前没有活动终端，请先连接服务器。'
 type Action = { kind:'edit'; draft:SnippetDraft } | { kind:'delete'; row:Snippet }
+  | { kind:'import'; preview:SnippetPreview }
+
+const pageSize = 50
+
+function SnippetImport({ api, preview, done, close }: {
+  api:Backend; preview:SnippetPreview; done:(saved:Snippet[])=>void; close:()=>void
+}) {
+  const [page,setPage] = useState(0)
+  const [progress,setProgress] = useState<number>()
+  const [batch,setBatch] = useState<AbortController>()
+  const [result,setResult] = useState<Awaited<ReturnType<typeof saveSnippetImport>>>()
+  const {rows,ready,skipped,invalid} = preview
+  const start = page*pageSize
+  const pages = Math.ceil(rows.length/pageSize)
+
+  async function confirm() {
+    if (!ready || progress!==undefined) return
+    const controller = new AbortController()
+    setBatch(controller)
+    setProgress(0)
+    const outcome = await saveSnippetImport(preview,snippet=>api.invoke('save_snippet',{snippet}),
+      setProgress,controller.signal)
+    done(outcome.saved)
+    setPage(0)
+    setResult(outcome)
+  }
+
+  if (progress!==undefined && !result) {
+    function stop() {
+      batch?.abort()
+      setBatch(undefined)
+    }
+    return <Modal title="正在导入片段" close={stop}>
+      <div className="transfer-meter">
+        正在保存 {progress} / {ready}
+        <progress aria-label="导入进度" max={ready} value={progress}/>
+      </div>
+      <p>停止后会等当前一条保存完毕，已保存的片段会保留。</p>
+      <footer><button disabled={!batch} onClick={stop}>{batch?'停止后续保存':'正在停止…'}</button></footer>
+    </Modal>
+  }
+  return <Modal className="snippet-library" title={result?'片段导入结果':'导入片段预览'} close={close}>
+    <div className="ssh-import-intro">
+      {api.preview && <span className="demo">仅本页内存</span>}
+      同名跳过（忽略首尾空白，区分大小写），保留已有片段和文件内首条有效记录。
+      {!result && '请核对来源和命令。确认后逐条保存，不会填入终端。'}
+    </div>
+    <div role="status" className="ssh-import-intro">
+      {result ? <>已导入 {result.saved.length} 条，保存失败 {result.failed.size} 条</> :
+        <>将导入 {ready} 条</>}，跳过 {skipped} 条，无效 {invalid} 条
+      {result?.stoppedAt!==undefined && <>，未处理 {ready-result.saved.length-result.failed.size} 条</>}
+    </div>
+    <div className="snippet-results" key={page}>
+      {!rows.length && <div className="hint">文件中没有片段</div>}
+      {rows.slice(start,start+pageSize).map((row,i)=>{
+        const index = start+i
+        const pending = result?.stoppedAt!==undefined && index>=result.stoppedAt
+        const status = result?.failed.has(index) ? <span className="broadcast-failure">保存失败</span> :
+          pending?'未处理':result?'已导入':'待导入'
+        return <div className="snippet-row" key={index}>
+          <div className="snippet-fill">
+            <small>第 {index+1} 条 · </small>
+            {row.kind==='invalid' && <span className="broadcast-failure">无效 · {row.reason}</span>}
+            {row.kind==='skipped' && <span className="ssh-warn">同名跳过 · <bdi>{row.name}</bdi></span>}
+            {row.kind==='ready' && <>
+              {status} · <strong><bdi>{row.snippet.name}</bdi></strong>
+              <code className="snippet-command">{row.snippet.command}</code>
+              {row.snippet.description && <small>{row.snippet.description}</small>}
+            </>}
+          </div>
+        </div>
+      })}
+    </div>
+    {pages>1 && <div className="process-tools">
+      <button disabled={!page} onClick={()=>setPage(page-1)}>上一页</button>
+      {page+1} / {pages}
+      <button disabled={page+1===pages} onClick={()=>setPage(page+1)}>下一页</button>
+    </div>}
+    <footer>
+      <button autoFocus onClick={close}>{result?'返回片段库':'取消'}</button>
+      {!result && <button className="primary" disabled={!ready} onClick={()=>void confirm()}>确认导入</button>}
+    </footer>
+  </Modal>
+}
 
 export function SnippetLibrary({ api, target, fill, close }: {
   api:Backend; target?:string; fill:(command:string,name:string)=>boolean; close:()=>void
@@ -19,6 +106,7 @@ export function SnippetLibrary({ api, target, fill, close }: {
   const [busy,setBusy] = useState(false)
   const [error,warn] = useState('')
   const searchBox = useRef<HTMLInputElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
 
   useEffect(()=>{
     api.invoke('list_snippets',undefined)
@@ -37,8 +125,28 @@ export function SnippetLibrary({ api, target, fill, close }: {
   const edit = ({id,name,command,description}:SnippetDraft) =>
     change({kind:'edit',draft:{id,name,command,description}})
 
+  async function previewFile(file:File) {
+    if (!rows || busy) return
+    warn(''); setBusy(true)
+    try { setAction({kind:'import',preview:await readSnippetFile(file,rows)}) }
+    catch (e) { warn(e instanceof Error ? e.message : '无法读取片段文件') }
+    finally { setBusy(false) }
+  }
+  function exportAll() {
+    if (!rows) return
+    warn('')
+    try {
+      const file = new Blob([serializeSnippets(rows)],{type:'application/json;charset=utf-8'})
+      const link = document.createElement('a')
+      link.download = 'harbor-snippets-v1.json'
+      link.href = URL.createObjectURL(file)
+      try { link.click() }
+      finally { setTimeout(()=>URL.revokeObjectURL(link.href),30_000) }
+    } catch { warn('无法导出片段，请检查当前窗口是否支持下载。') }
+  }
+
   async function commit() {
-    if (!action || busy) return
+    if (!action || action.kind==='import' || busy) return
     warn(''); setBusy(true)
     try {
       if (action.kind === 'edit') {
@@ -57,6 +165,14 @@ export function SnippetLibrary({ api, target, fill, close }: {
     finally { setBusy(false) }
   }
 
+  if (action?.kind === 'import') {
+    return <SnippetImport api={api} preview={action.preview} close={back} done={saved=>{
+      if (saved.length) {
+        setRows(list=>[...saved].reverse().concat(list ?? []))
+        search('')
+      }
+    }}/>
+  }
   if (action?.kind === 'edit') {
     const { draft } = action
     const patch = (fields:Partial<Text>) => setAction({kind:'edit',draft:{...draft,...fields}})
@@ -86,6 +202,7 @@ export function SnippetLibrary({ api, target, fill, close }: {
         <button className="remove" disabled={busy} onClick={()=>void commit()}>确认删除</button></footer>
     </Modal>
   }
+  if (busy) return <Modal title="导入片段" close={close}><p role="status">正在读取片段文件…</p></Modal>
 
   function insert(row:Text) {
     const issue = snippetError(row)
@@ -131,11 +248,24 @@ export function SnippetLibrary({ api, target, fill, close }: {
       </div>)}
       <h3>内置巡检示例 <span className="read-only"><Icon name="lock" size={12}/>只读</span></h3>
       {!builtins.length && <div className="hint">没有匹配的示例</div>}
-      <div className="snippet-examples">
+      <div className="snippet-examples" style={{gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,230px),1fr))'}}>
         {builtins.map(row=><button key={row.command} title="填入当前终端" onClick={()=>insert(row)}>
           <Icon name={row.icon} size={17}/><strong>{row.name}</strong>
           <code>{row.command}</code><small>{row.description}</small>
         </button>)}
+      </div>
+    </div>
+    <div className="process-tools">
+      <small>仅个人片段 · 明文 JSON，请勿包含敏感信息</small>
+      <span hidden><input type="file" accept=".json,application/json" ref={picker} onChange={e=>{
+        const file = e.currentTarget.files?.[0]
+        e.currentTarget.value = ''
+        if (file) void previewFile(file)
+      }}/></span>
+      <div>
+        <button disabled={!rows} title={`harbor-snippets v1，最多 2 MiB、${snippetLimit} 条`}
+          onClick={()=>picker.current?.click()}><Icon name="upload"/>导入片段</button>
+        <button disabled={!rows} onClick={exportAll}><Icon name="download"/>导出全部</button>
       </div>
     </div>
   </Modal>

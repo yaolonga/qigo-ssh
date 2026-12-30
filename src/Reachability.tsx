@@ -1,18 +1,18 @@
-import { useRef, useState } from 'react'
-import { routeFor, type Backend, type Profile, type Reachability } from './api'
-import { Icon } from './Icon'
-
-type Check = {
-  phase:'queued' | 'running' | 'done'
-  time?:Date
-  result?:Reachability
-  failure?:string
-}
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { createRoot, type Root } from 'react-dom/client'
+import { routeFor, type Backend, type Profile } from './api'
+import { Button, Icon } from './Icon'
+import {
+  filterReachability, reachabilityAddress, reachabilityCsv, reachabilityFileName, reachabilityFilters, reachabilitySnapshot,
+  type Check, type ReachabilityFilter,
+} from './reachabilityExport'
 
 export function useReachability(api:Backend, index:Map<string,Profile>) {
   const [checks,setChecks] = useState(new Map<string,Check>())
   const [busy,setBusy] = useState(false)
   const pending = useRef(new Set<string>())
+  useSummaryEntry(index,checks)
 
   // Also discard late replies for a renamed, rerouted or removed entry.
   function invalidate(id:string) {
@@ -56,6 +56,150 @@ export function useReachability(api:Backend, index:Map<string,Profile>) {
   }
 
   return {busy,checks,run,invalidate}
+}
+
+type Results = {index:ReadonlyMap<string,Profile>; checks:ReadonlyMap<string,Check>}
+
+// App only renders CheckButton for visible rows. The filter bar remains
+// available even when every connection is hidden and needs no extra row.
+function useSummaryEntry(index:Results['index'],checks:Results['checks']) {
+  const mount = useRef<{host:HTMLDivElement;root:Root}>(null)
+  useLayoutEffect(()=>{
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    mount.current = {host,root}
+    // Keep quick connect and terminal search from handling the modal's keys.
+    function guard(e:KeyboardEvent) {
+      const shortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ['k','f'].includes(e.key.toLowerCase())
+      if (e.isComposing || (!shortcut && e.key!=='Escape')) return
+      if (!(e.target instanceof Element && e.target.closest('dialog[data-reachability]'))) return
+      if (shortcut) e.preventDefault()
+      else e.stopImmediatePropagation() // Leave native Escape handling to the input/dialog.
+    }
+    window.addEventListener('keydown',guard,true)
+    return ()=>{
+      window.removeEventListener('keydown',guard,true)
+      host.remove()
+      queueMicrotask(()=>root.unmount())
+    }
+  },[])
+  // App can replace the sidebar without changing the profiles or checks.
+  useLayoutEffect(()=>{
+    const {host} = mount.current!
+    if (host.isConnected) return
+    const bar = document.querySelector('.sidebar > .server-filters')
+    if (bar) bar.append(host)
+    else host.remove()
+  })
+  useLayoutEffect(()=>{
+    mount.current!.root.render(<SummaryEntry index={index} checks={checks}/>)
+  },[index,checks])
+}
+
+function SummaryEntry(props:Results) {
+  const [open,setOpen] = useState(false)
+  return <>
+    <button className="square" aria-haspopup="dialog" aria-label="连通性汇总" title="连通性汇总 · 查看检测结果并导出 CSV"
+      style={{height:30,color:'var(--teal)',background:'var(--selected)'}} onClick={()=>setOpen(true)}>
+      <Icon name="pulse" size={17}/>
+    </button>
+    {open && createPortal(<SummaryDialog {...props} close={()=>setOpen(false)}/>,document.body)}
+  </>
+}
+
+const filters = Object.keys(reachabilityFilters) as ReachabilityFilter[]
+const colors = {all:'var(--bright)',reachable:'var(--teal)',unreachable:'var(--error)',unknown:'var(--amber)'}
+
+function SummaryDialog({index,checks,close}:Results & {close:()=>void}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const [query,search] = useState('')
+  const [filter,select] = useState<ReachabilityFilter>('all')
+  const [downloadFailed,failDownload] = useState(false)
+  const {rows,summary,progress} = useMemo(()=>reachabilitySnapshot(index,checks),[index,checks])
+  const matches = useMemo(()=>filterReachability(rows,filter,query),[rows,filter,query])
+  useLayoutEffect(()=>{
+    const panel = dialog.current!
+    panel.showModal()
+    panel.querySelector('input')?.focus()
+    return ()=>panel.close()
+  },[])
+  useLayoutEffect(()=>{
+    list.current?.scrollTo(0,0)
+    failDownload(false)
+  },[filter,query])
+
+  function download() {
+    if (!matches.length) return
+    failDownload(false)
+    try {
+      const blob = new Blob(['\uFEFF',reachabilityCsv(matches)],{type:'text/csv;charset=utf-8'})
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(blob)
+      try {
+        link.download = reachabilityFileName(new Date())
+        link.href = url
+        document.body.append(link)
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+      }
+    } catch { failDownload(true) }
+  }
+
+  return <dialog ref={dialog} data-reachability className="transfer-panel" aria-label="TCP 连通性汇总"
+    onCancel={e=>{e.preventDefault();close()}}>
+    <header><h2>TCP 连通性汇总</h2><Button label="关闭连通性汇总" icon="close" onClick={close}/></header>
+    <div className="container-summary" style={{marginInline:0}}>
+      <span>共 {index.size} 个连接 · 已完成 {rows.length}</span>
+      <span>未检测 {progress.unchecked} · 等待检测 {progress.queued} · 检测中 {progress.running}</span>
+    </div>
+    <div className="container-counts" role="group" aria-label="按检测状态筛选"
+      style={{display:'flex',flexWrap:'wrap',padding:'0 0 10px',gap:6}}>
+      {filters.map(key=><button key={key} aria-pressed={filter===key} onClick={()=>select(key)}
+        style={{flex:'1 1 100px',fontSize:12}}>
+        <b style={{color:colors[key]}}>{summary[key].count}</b>
+        {reachabilityFilters[key]} · {summary[key].percent}%
+      </button>)}
+    </div>
+    <div className="snippet-tools">
+      <label className="search"><Icon name="search" size={15}/>
+        <input type="search" aria-label="搜索连通性结果" placeholder="搜索连接名、地址、端口、入口或错误"
+          autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
+      </label>
+      {(query || filter!=='all') && <button className="reset-filters" onClick={()=>{search('');select('all')}}>
+        清除筛选
+      </button>}
+      <button className="primary" disabled={!matches.length} onClick={download}
+        title="导出当前筛选结果为 CSV"><Icon name="download" size={15}/>导出 CSV</button>
+    </div>
+    <div className="container-summary" style={{marginInline:0}}>
+      <span role="status">显示 {matches.length} / {rows.length} 条结果</span>
+      <span>占比按全部已完成的检测计算，检测失败记为未知。</span>
+    </div>
+    {downloadFailed && <div className="warning" role="alert">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
+    <ul className="container-list" aria-label="连通性结果" tabIndex={0} ref={list}>
+      {!matches.length && <li className="hint">
+        {rows.length ? '没有匹配的检测结果' : !index.size ? '尚未添加连接' :
+          progress.running || progress.queued ? '检测尚未完成' : '暂无检测结果，请先在侧栏检测连接'}，无法导出 CSV。
+      </li>}
+      {matches.map(row=><li className="container-row" key={row.id}>
+        <div style={{flexWrap:'wrap'}}>
+          <strong><bdi>{row.name}</bdi></strong>
+          <span style={{color:colors[row.status]}}>{reachabilityFilters[row.status]}
+            {row.latencyMs!=null && ' · '+row.latencyMs+' ms'}</span>
+        </div>
+        <div style={{flexWrap:'wrap',color:'var(--detail)',fontSize:12}}>
+          <bdi>{reachabilityAddress(row)}</bdi>
+          {row.time && <time dateTime={row.time.toISOString()}>{row.time.toLocaleString('zh-CN')}</time>}
+        </div>
+        {row.isJump && <small>仅测跳板机 <bdi>{row.checkedName}</bdi></small>}
+        {row.errorSummary && <small><bdi>{row.errorSummary}</bdi></small>}
+      </li>)}
+    </ul>
+    <small style={{marginTop:8}}>经跳板时仅检测最外层入口。CSV 含连接名和地址，请妥善保管。</small>
+  </dialog>
 }
 
 export function CheckButton({profile, entry, check, disabled, onClick}:{

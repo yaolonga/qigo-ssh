@@ -3,6 +3,7 @@ import { address, requirePins, routeFor, type Backend, type ForwardRule, type Fo
 import { Login, Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 import { endpoint, forwarding, forwardNames, listenAddr, loopbackHosts, validateForward } from './forward'
+import { allForwards, filterForwards, forwardFileName, forwardJson, type ForwardFilters } from './forwardList'
 
 export function useForwardStatuses(api:Backend) {
   const [statuses,setStatuses] = useState(new Map<string,ForwardStatus>())
@@ -40,6 +41,21 @@ function mapping(r:ForwardRule) {
   return r.type === 'dynamic' ? local : local + ' → ' + endpoint(r.targetHost,r.targetPort)
 }
 
+function downloadForwards(rules:readonly ForwardRule[]) {
+  const file = new Blob([forwardJson(rules)],{type:'application/json;charset=utf-8'})
+  const link = document.createElement('a')
+  const url = URL.createObjectURL(file)
+  try {
+    link.href = url
+    link.download = forwardFileName(new Date())
+    document.body.append(link)
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
+}
+
 function Status({ status }: {status?:ForwardStatus}) {
   if (status?.phase === 'stopped' && status.message)
     return <small className="forward-error">已停止 · {status.message}</small>
@@ -62,6 +78,13 @@ export function Forwards({ api, profile, index, runtime, close }: {
   const [error,warn] = useState('')
   const [action,setAction] = useState<Action>()
   const [busy,setBusy] = useState(false)
+  const [filters,setFilters] = useState(allForwards)
+  const [exportError,setExportError] = useState('')
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(()=>{
+    list.current?.scrollTo(0,0)
+    setExportError('')
+  },[filters])
   const {statuses,refresh} = runtime
   const load = useCallback(async()=>{
     setLoadError('')
@@ -188,6 +211,14 @@ export function Forwards({ api, profile, index, runtime, close }: {
         })}>确认删除</button></footer>
     </Modal>
   }
+  const {query,type,phase} = filters
+  const matches = filterForwards([...visible.values()],runtime.error ? undefined : statuses,filters)
+  function download() {
+    if (!matches.length) return
+    setExportError('')
+    try { downloadForwards(matches) }
+    catch { setExportError('无法导出转发规则，请检查规则数据和窗口下载设置。') }
+  }
   return <Modal title="端口转发" close={close} className="forward-panel">
     <div className="forward-tools">
       <div><strong>{profile.name}</strong><small>{address(profile)}</small></div>
@@ -198,10 +229,45 @@ export function Forwards({ api, profile, index, runtime, close }: {
     </div>
     <p>{api.preview ? '演示模式 · 仅模拟启停，不会监听端口或连接主机。' :
       '独立 SSH 连接 · 关闭面板或断开终端后转发仍运行。停止转发将断开所有活动连接。'}</p>
+    <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',gap:8,margin:0}}>
+      <div className="search" style={{flexBasis:220}}><Icon name="search"/>
+        <input type="search" aria-label="搜索转发规则" placeholder="搜索规则名、地址或端口"
+          autoComplete="off" spellCheck={false} value={query} onChange={e=>setFilters({...filters,query:e.target.value})}/>
+      </div>
+      <div className="snippet-tools" style={{flex:'1 1 240px',flexWrap:'wrap',gap:8}}>
+        <select aria-label="筛选转发类型" style={{flexGrow:1}} value={type}
+          onChange={e=>setFilters({...filters,type:e.target.value as ForwardFilters['type']})}>
+          <option value="all">全部类型</option>
+          <option value="local">本地转发 (-L)</option>
+          <option value="remote">远程转发 (-R)</option>
+          <option value="dynamic">动态转发 (-D)</option>
+        </select>
+        <select aria-label="筛选运行状态" style={{flexGrow:1,width:100}} value={phase}
+          onChange={e=>setFilters({...filters,phase:e.target.value as ForwardFilters['phase']})}>
+          <option value="all">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="stopped">已停止</option>
+          <option value="starting">启动中</option>
+          <option value="error">出错</option>
+        </select>
+      </div>
+    </div>
+    <div className="process-tools" style={{marginInline:0}}>
+      <small role="status">显示 {matches.length} / 共 {visible.size} 条</small>
+      <div style={{flexWrap:'wrap'}}>
+        {(query || type!=='all' || phase!=='all') && <button onClick={()=>setFilters(allForwards)}>清除筛选</button>}
+        <button disabled={!matches.length} onClick={download} title="导出当前筛选结果，明文包含规则名、地址和端口，请妥善保管">
+          <Icon name="download"/>导出 JSON</button>
+      </div>
+    </div>
     {(loadError || runtime.error || error) && <div className="warning" role="alert">{loadError || runtime.error || error}</div>}
+    {exportError && <div className="warning" role="alert">{exportError}</div>}
+    {!visible.size && !rules && !loadError && <div className="hint">正在读取转发规则…</div>}
     {!visible.size && rules && <div className="hint">暂无转发规则，点击「新增规则」选择转发类型和端口。</div>}
-    <div className="forward-list">
-      {[...visible.values()].map(rule=>{
+    {visible.size>0 && !matches.length && <div className="hint">{runtime.error && phase!=='all'
+      ? '状态暂不可用，请清除状态筛选或稍后再试。' : '没有符合筛选条件的转发规则。'}</div>}
+    <div className="forward-list" ref={list} style={{minHeight:matches.length ? 80 : 0}}>
+      {matches.map(rule=>{
         const status = statuses.get(rule.id)
         const active = forwarding(status)
         const disabled = busy || !rules || active || !!runtime.error

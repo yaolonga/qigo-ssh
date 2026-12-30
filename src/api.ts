@@ -120,6 +120,9 @@ export function percentages(s:Snapshot) {
 }
 export type Entry = { name: string; kind: 'dir' | 'file' | 'other'; size: number; modified: number | null }
 export type Service = { name:string; load:string; active:string; sub:string; description:string }
+export type JournalEntry = { timestamp:number; message:string }
+export const journalLimits = [50,100,200,500] as const
+export type JournalLimit = typeof journalLimits[number]
 export type ProcessRow = {
   pid:number; ppid:number; user:string; cpu:number; memory:number; rssKib:number
   stat:string; elapsed:string; name:string
@@ -243,6 +246,8 @@ export type Commands = {
   clear_transfers: [{ finished:boolean }, void]
   get_status: [Session, Reading]
   list_services: [Session, Service[]]
+  read_journal: [Session & {unit:string; lines:JournalLimit}, JournalEntry[]]
+  audit_journal_copy: [Session & {success:boolean}, void]
   list_processes: [Session, ProcessRow[]]
   list_containers: [Session, ContainerRow[]]
   list_ports: [Session, ListeningPort[]]

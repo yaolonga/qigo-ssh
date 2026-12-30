@@ -3,8 +3,9 @@ import { bytes, metricNames, metrics, percentages, uptime, type Backend, type Ho
   type Profile, type Reading, type Series, type Thresholds, type Trend } from './api'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
+import { formatStatistic, metricReport, metricsCsv } from './metricsExport'
 
-const ranges = [[1,'1 小时'], [24,'24 小时'], [168,'7 天']] as const
+const ranges = [[1,'1 小时'], [24,'24 小时'], [168,'全部']] as const
 const clock = new Intl.DateTimeFormat('zh-CN',{ hour:'2-digit',minute:'2-digit',hourCycle:'h23' })
 const date = new Intl.DateTimeFormat('zh-CN',{ month:'2-digit',day:'2-digit' })
 const fullTime = (t:number) => new Date(t).toLocaleString('zh-CN',{hour12:false})
@@ -72,7 +73,7 @@ export function Metrics({ api,profile,sessionId,visible,report }:Props & {
   },[api,sessionId,profile.name,tick,report])
   if (!visible) return null
   return <div className="metric-body">
-    <MetricPanel api={api} profile={profile} reading={reading} error={error}
+    <MetricPanel key={profile.id} api={api} profile={profile} reading={reading} error={error}
       busy={busy} refresh={()=>refresh(n=>n+1)}/>
   </div>
 }
@@ -80,16 +81,20 @@ export function Metrics({ api,profile,sessionId,visible,report }:Props & {
 export function HistoryDialog({api,profile,close}:Props & {close:()=>void}) {
   return <Modal title="指标历史" className="history-dialog" close={close}>
     <div className="history-name"><Icon name="server"/>{profile.name}</div>
-    <MetricPanel api={api} profile={profile}/>
+    <MetricPanel key={profile.id} api={api} profile={profile}/>
   </Modal>
 }
+
+type History = { hours:Hours; trend:Trend; report:ReturnType<typeof metricReport> }
 
 function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
   reading?:Reading; error?:string; busy?:boolean; refresh?:()=>void
 }) {
   const id = profile.id
   const [hours,range] = useState<Hours>(1)
-  const [trend,setTrend] = useState<Trend>()
+  const [loaded,setHistory] = useState<History>()
+  const history = loaded?.hours===hours ? loaded : undefined
+  const trend = history?.trend
   const [issue,problem] = useState('')
   const [tick,reload] = useState(0)
   const [dialog,show] = useState<'clear'|'limits'>()
@@ -99,15 +104,17 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
   useEffect(()=>{
     let cancelled = false
     api.invoke('metric_history',{id,hours}).then(data=>{
-      if (!cancelled) {setTrend(data); problem('')}
-    }).catch(e=>{if (!cancelled) {setTrend(undefined); problem(String(e))}})
+      if (cancelled) return
+      setHistory(previous=>({hours,trend:data,report:metricReport(data,s,previous?.report.rows)}))
+      problem('')
+    }).catch(e=>{if (!cancelled) {setHistory(undefined); problem(String(e))}})
     return ()=>{cancelled=true}
   },[api,id,hours,s,tick])
   async function clear() {
     wait(true); warn('')
     try {
       await api.invoke('clear_metric_history',{id})
-      show(undefined); setTrend(undefined); problem(''); cleared(s); reload(n=>n+1)
+      show(undefined); setHistory(undefined); problem(''); cleared(s); reload(n=>n+1)
     } catch (e) { warn(String(e)) }
     finally { wait(false) }
   }
@@ -123,16 +130,18 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
         onClick={refresh ?? (()=>reload(n=>n+1))}/>
     </div>
     <div className="range" role="group" aria-label="历史时间范围">
-      {ranges.map(([n,label])=><button key={n} aria-pressed={hours===n} onClick={()=>{
-        if (hours!==n) {range(n); setTrend(undefined); problem('')}
-      }}>{label}</button>)}
+      {ranges.map(([n,label])=><button key={n} aria-pressed={hours===n}
+        title={n===168?'全部保留历史（最多 7 天）':undefined} onClick={()=>{
+          if (hours!==n) {range(n); problem('')}
+        }}>{label}</button>)}
     </div>
+    <HistoryExport history={history}/>
     {error && <div className="warning">{error}</div>}
     {s?.alertError && <div className="warning">{s.alertError}</div>}
     {historyIssue && <div className="warning history-issue">{historyIssue}</div>}
     {!s && busy && <div className="hint">正在采样…</div>}
     {!issue && !trend && <div className="hint">正在读取历史…</div>}
-    {trend && !trend.count && <div className="hint empty-history">所选时段暂无指标历史</div>}
+    {history && !history.report.rows.length && <div className="hint empty-history">所选时段暂无指标历史，无法导出</div>}
     {metrics.map((key,i)=>{
       const series = trend?.series?.[i]
       const value = current?.[i] ?? series?.latest
@@ -142,7 +151,7 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
         <h3><Icon name={key}/>{key==='disk'?'磁盘 /':key==='cpu'?'CPU 使用率':'内存'}
           <strong title={over?'超过告警阈值':s?'当前值':'历史最新值'}>{over && <Icon name="bell" size={13}/>}{percent(value)}</strong>
         </h3>
-        {trend && series && <Chart trend={trend} series={series} metric={key} hours={hours}/>}
+        {trend && series?.points.length ? <Chart trend={trend} series={series} metric={key} hours={hours}/> : null}
         {s && key!=='cpu' && <div className="used">
           {bytes(key==='memory'?s.memoryUsed:s.diskUsed,2)}
           <span>/ {bytes(key==='memory'?s.memoryTotal:s.diskTotal,2)}</span>
@@ -168,6 +177,59 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
       <footer><button autoFocus disabled={clearing} onClick={()=>show(undefined)}>取消</button>
         <button className="remove" disabled={clearing} onClick={()=>void clear()}>确认清空</button></footer>
     </Modal>}
+  </>
+}
+
+function HistoryExport({history}:{history?:History}) {
+  const [expanded,toggle] = useState(false)
+  const [failed,fail] = useState<Hours>()
+  const report = history?.report
+  const available = !!report?.rows.length
+  function download() {
+    if (!history || !report || report.end===undefined) return
+    fail(undefined)
+    try {
+      const blob = new Blob([metricsCsv(report.rows)],{type:'text/csv;charset=utf-8'})
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(blob)
+      try {
+        link.download = 'metrics-'+history.hours+'h-'+new Date(report.end).toISOString().replace(/[:.]/g,'-')+'.csv'
+        link.href = url
+        document.body.append(link)
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+      }
+    } catch { fail(history.hours) }
+  }
+  return <>
+    <div className="process-tools">
+      <button type="button" disabled={!available} aria-expanded={expanded && available}
+        aria-pressed={expanded && available} onClick={()=>toggle(!expanded)}>区间统计</button>
+      <button type="button" disabled={!available} onClick={download}><Icon name="download" size={13}/>导出 CSV</button>
+    </div>
+    {failed===history?.hours && available && <div role="alert" className="warning">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
+    {history && report && report.start!==undefined && report.end!==undefined && <>
+      <div className="disk-summary">
+        <span>{history.hours===168?'最多 7 天 · ':''}{history.trend.count.toLocaleString('zh-CN')} 条采样</span>
+        <span>CSV {report.rows.length.toLocaleString('zh-CN')} 行</span>
+        {report.reduced && <span>CSV 仅含缩减后的趋势点，使用率按全部采样统计。</span>}
+        <span>负载、运行时间和容量仅含匹配的实时读数，缺失值留空。</span>
+      </div>
+      {expanded && <section className="metric" aria-label="区间统计">
+        <div className="chart-labels"><span>开始</span><time dateTime={new Date(report.start).toISOString()}>{fullTime(report.start)}</time></div>
+        <div className="chart-labels"><span>结束</span><time dateTime={new Date(report.end).toISOString()}>{fullTime(report.end)}</time></div>
+        {report.stats.map(stat=><div key={stat.header}>
+          <div className="used">{stat.label}<span>{stat.count.toLocaleString('zh-CN')} 点</span></div>
+          <div className="trend-stats used">
+            <span>最小<b>{formatStatistic(stat.min)}</b></span>
+            <span>平均<b>{formatStatistic(stat.avg)}</b></span>
+            <span>最大<b>{formatStatistic(stat.max)}</b></span>
+          </div>
+        </div>)}
+      </section>}
+    </>}
   </>
 }
 

@@ -7,7 +7,7 @@ use ops_ssh::{
     settings::AppSettings,
     ssh_config,
     data_root, Auth, ConnectedProfile, Container, Filesystem, FingerprintTarget, ForwardRule, ForwardStatus, Forwards, ImportSummary, Input, Keychain, Listing,
-    ListeningPort, NetworkInterface, NoKeychain, Process, Profile, Reachability, Remote, Result, Secret, Service, Snippet, SnippetDraft, Store,
+    JournalEntry, ListeningPort, NetworkInterface, NoKeychain, Process, Profile, Reachability, Remote, Result, Secret, Service, Snippet, SnippetDraft, Store,
 };
 use serde_json::{json, Value};
 use std::{
@@ -523,15 +523,15 @@ fn connection(state: &AppState, id: &str) -> Result<Arc<Mutex<Remote>>> {
 // SFTP can hold the shared connection for an entire file. Bound the wait
 // without holding the sessions lock or queueing work after disconnection.
 fn read_snapshot<T>(conn: &Mutex<Remote>, cancelled: &AtomicBool,
-                    query: fn(&Remote) -> Result<Vec<T>>) -> Result<Vec<T>> {
+                    query: impl FnOnce(&mut Remote) -> Result<Vec<T>>) -> Result<Vec<T>> {
     use std::{sync::TryLockError, time::{Duration, Instant}};
     let start = Instant::now();
     loop {
         if cancelled.load(Ordering::Relaxed) { return Err("连接已断开".into()); }
         match conn.try_lock() {
-            Ok(remote) => {
+            Ok(mut remote) => {
                 if cancelled.load(Ordering::Relaxed) { return Err("连接已断开".into()); }
-                return query(&remote);
+                return query(&mut remote);
             }
             Err(TryLockError::Poisoned(_)) => return Err("命令通道异常，请重新连接".into()),
             Err(TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(3) =>
@@ -543,7 +543,7 @@ fn read_snapshot<T>(conn: &Mutex<Remote>, cancelled: &AtomicBool,
 
 // Only the typed desktop commands below choose the query and audit action.
 async fn list_snapshot<T: Send + 'static>(app: AppHandle, session_id: String, action: Action<'static>,
-                                           query: fn(&Remote) -> Result<Vec<T>>) -> Result<Vec<T>> {
+    query: impl FnOnce(&mut Remote) -> Result<Vec<T>> + Send + 'static) -> Result<Vec<T>> {
     worker(move || {
         let state = app.state::<AppState>();
         let session = lock(&state.live)?.get(&session_id)
@@ -564,32 +564,47 @@ async fn list_snapshot<T: Send + 'static>(app: AppHandle, session_id: String, ac
 
 #[tauri::command]
 async fn list_services(app: AppHandle, session_id: String) -> Result<Vec<Service>> {
-    list_snapshot(app, session_id, Action::ListServices, Remote::list_services).await
+    list_snapshot(app, session_id, Action::ListServices, Remote::list_services_for_panel).await
+}
+
+#[tauri::command]
+async fn read_journal(app: AppHandle, session_id: String, unit: String, lines: u16) -> Result<Vec<JournalEntry>> {
+    list_snapshot(app, session_id, Action::READ_JOURNAL, move |remote| remote.read_journal(&unit, lines)).await
+}
+
+#[tauri::command]
+async fn audit_journal_copy(state: State<'_, AppState>, session_id: String, success: bool) -> Result<()> {
+    let target = lock(&state.live)?.get(&session_id).map(|s| s.target.clone()).unwrap_or_default();
+    let audit = state.audit.clone();
+    worker(move || {
+        audit.record(&target, Action::COPY_JOURNAL, success);
+        Ok(())
+    }).await
 }
 
 #[tauri::command]
 async fn list_processes(app: AppHandle, session_id: String) -> Result<Vec<Process>> {
-    list_snapshot(app, session_id, Action::ListProcesses, Remote::list_processes).await
+    list_snapshot(app, session_id, Action::ListProcesses, |remote| remote.list_processes()).await
 }
 
 #[tauri::command]
 async fn list_containers(app: AppHandle, session_id: String) -> Result<Vec<Container>> {
-    list_snapshot(app, session_id, Action::ListContainers, Remote::list_containers).await
+    list_snapshot(app, session_id, Action::ListContainers, |remote| remote.list_containers()).await
 }
 
 #[tauri::command]
 async fn list_ports(app: AppHandle, session_id: String) -> Result<Vec<ListeningPort>> {
-    list_snapshot(app, session_id, Action::ListPorts, Remote::list_ports).await
+    list_snapshot(app, session_id, Action::ListPorts, |remote| remote.list_ports()).await
 }
 
 #[tauri::command]
 async fn list_filesystems(app: AppHandle, session_id: String) -> Result<Vec<Filesystem>> {
-    list_snapshot(app, session_id, Action::ListFilesystems, Remote::list_filesystems).await
+    list_snapshot(app, session_id, Action::ListFilesystems, |remote| remote.list_filesystems()).await
 }
 
 #[tauri::command]
 async fn list_interfaces(app: AppHandle, session_id: String) -> Result<Vec<NetworkInterface>> {
-    list_snapshot(app, session_id, Action::ListInterfaces, Remote::list_interfaces).await
+    list_snapshot(app, session_id, Action::ListInterfaces, |remote| remote.list_interfaces()).await
 }
 
 fn now_ms() -> u64 {
@@ -785,7 +800,8 @@ fn main() {
             list_forwards, save_forward, delete_forward, start_forward, stop_forward, forward_statuses,
             data_directory, check_reachability, inspect_host, connect,
             terminal_input, terminal_resize, disconnect, exec_command, get_status,
-            list_services, list_processes, list_containers, list_ports, list_filesystems, list_interfaces,
+            list_services, read_journal, audit_journal_copy,
+            list_processes, list_containers, list_ports, list_filesystems, list_interfaces,
             list_files, download, upload,
             transfer_status, cancel_transfer, retry_transfer, resolve_transfer, clear_transfers
         ])

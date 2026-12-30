@@ -1,41 +1,74 @@
-# Harbor SSH v1 交接 · session21 网络接口 · 2026-12-30 UTC
+# Harbor SSH v1 交接 · 第四轮四路合并后的文档与验证
 
 ## 总目标与验收
 
-先读项目根 `AGENTS.md`、`BRIEF.md`、`HANDOFF.md`、`README.md`。Harbor SSH 是 Tauri 2、Rust ssh2、React、TypeScript、Vite 和 xterm.js 构建的个人 SSH 运维桌面客户端。session20 的文件系统容量面板已完成。本轮基于 `master` 的 `49a97fb`，只开发 **远程网络接口只读面板**。没有开发日志查看功能。
+Harbor SSH 是基于 Tauri 2、Rust ssh2、React、TypeScript、Vite 和 xterm.js 的个人 SSH 运维桌面客户端。目标是支持多会话运维，并通过独立的 stdio MCP 进程向获授权的 AI 客户端提供受限只读工具。接手先读根目录 `AGENTS.md`、`BRIEF.md`、`HANDOFF.md`、`README.md` 及四份第四轮并行记录。
 
-验收范围包括固定 iproute2 查询、整批解析与严格限额、接口及启用计数、按名称和地址搜索、敏感信息提示、各会话快照与错误隔离、分屏焦点、窄窗口七视图切换、审计脱敏与 MCP 隔离。按用户分工，未修改 `crates/ops-mcp/`、`crates/ops-core/` 和 `src/Transfers.tsx`。本轮只串行运行四个指定浏览器脚本，完整回归留给合并阶段。
+本轮主线为 `master` 的 `398fe35`。第四轮四路已经合并，本轮只做文档整合、只读源码核对和验证，只允许修改 `README.md`、`HANDOFF.md`。不触碰任何其他 worktree，不读凭据或配置目录，不连接真实主机，不安装系统包，不把真实密钥写入任何文件。
+
+验收重点是把四项新增功能的用户可见行为、统计口径、筛选边界、CSV 字段和隐私边界写入 README，并把合并后的真实验证结果和未验收范围写清楚。页面导出仍只是浏览器 Blob 下载，不能据此推断文件已经落盘。
 
 ## 已完成改动
 
-- `crates/ops-ssh/src/interfaces.rs` 新增 `NetworkInterface`、固定的 `Remote::list_interfaces`、限额和解析。只返回接口名、管理状态、链路状态、可选 MAC 和分组的 IPv4、IPv6 地址与前缀。复用 `Remote::run_with_reader` 及 `ops_core::limited_bytes`，没有新增依赖。
-- `src-tauri/src/main.rs` 注册仅接收 `sessionId` 的 `list_interfaces`，复用 `list_snapshot`、`read_snapshot`、共享连接锁、断开检查及原连接引用复核。`audit.rs` 补充静态动作 `ListInterfaces`。MCP 及通用命令白名单未变。
-- `src/App.tsx` 右栏新增第七个视图「网络」。`Interfaces.tsx` 使用 `SessionSnapshot.tsx` 管理请求、错误与时间，`interfaceList.ts` 负责计数和搜索。`api.ts`、`preview.ts` 增加 IPC 类型、审计类别、虚构样例、零接口和失败状态。`style.css` 在右栏内容宽度不超过 300 像素时采用前三个按钮一行、后四个按钮一行的布局。
-- 增加 11 项 Rust 网络解析与隔离测试、1 项审计测试、`scripts/test-interfaces.mjs` 的 5 项 Node 测试，以及 `scripts/check-interfaces.mjs` 的演示与模拟 IPC 回归。同步修改磁盘、端口、容器三个脚本的视图断言。使用说明见 [README](README.md#远程网络接口)。
+第二轮合并后的 `8ed7913` 已包含 RGBA 图标 `f5fe51e`、[审计筛选](docs/parallel/audit-filter.md) `cf4d174`、[服务日志](docs/parallel/journal.md) `40f6fb7`、[指标历史](docs/parallel/metrics-export.md) `9dd2193` 和[片段导入导出](docs/parallel/snippet-io.md) `4e06322`。其后主线纳入以下改动。
+
+| 主线提交 | 功能与记录 | 已核对的行为 |
+| --- | --- | --- |
+| `1ff0897` | [审计空状态修复](src/AuditLog.tsx) | 工具栏和「没有匹配的操作记录」共用清除筛选按钮，读取中和「暂无操作记录」不显示该按钮 |
+| `d90d35e` | [转发规则](docs/parallel/forward-filter.md) · `2ddca58` | 当前连接合并活动规则，关键词、类型与状态取交集，按类型导出匹配规则 JSON |
+| `ec65b95` | [主机指纹](docs/parallel/fingerprint-filter.md) · `d49bf91` | 搜索登录地址、连接名和有效指纹片段，叠加固定状态，按匹配行导出五字段 JSON 或 CSV |
+| `20eead1` | [进程状态](docs/parallel/process-export.md) · `2aeae78` | 匹配行按 CPU 和内存分别取前三名，九列 CSV 跟随表格排序 |
+| `4f97e6c` | [监听端口](docs/parallel/port-risk.md) · `4687eac` | 完整快照按协议统计绑定范围，按端口号提示用途，按匹配套接字导出六列 CSV |
+| `4f68ff9` | [Docker 容器状态汇总与 CSV](docs/parallel/container-export.md) | 四组完整快照计数和独立四舍五入占比，七列 CSV 按当前列表顺序导出 |
+| `a2060a3` | [文件系统容量汇总与 CSV](docs/parallel/disk-export.md) | 完整快照逐挂载点累计总容量和可用空间，使用率高值计数，六列 CSV 跟随当前排序 |
+| `5ffcdd6` | [网络接口汇总与 CSV](docs/parallel/interface-export.md) | 完整快照统计接口、UP、IPv4 和 IPv6 地址条目，地址展开为七列 CSV |
+| `398fe35` | [systemd 服务汇总与 CSV](docs/parallel/service-export.md) | 完整快照统计五类状态并计算失败占比，五列 CSV 按当前服务列表导出 |
+
+第四轮每项均纳入一个面板、一个导出纯函数、一个专项 Node 测试脚本和一份并行记录。对应文件清单分别为 `Containers.tsx`、`containerExport.ts`、`test-container-export.mjs`，`Disks.tsx`、`diskExport.ts`、`test-disk-export.mjs`，`Interfaces.tsx`、`interfaceExport.ts`、`test-interface-export.mjs`，以及 `Services.tsx`、`serviceExport.ts`、`test-service-export.mjs`。四份记录文件已经在主线中。
+
+## 四份记录与源码核对
+
+本轮只读对照了四份 `docs/parallel/*-export.md`、对应的 React 面板、列表函数、导出纯函数、预览假数据、Rust 采集解析器和专项测试。容器、磁盘和服务记录中的状态映射、完整快照统计、筛选交集、CSV 字段、BOM、CRLF、公式前缀防护、日期文件名、失败保留和下载边界均与源码一致。网络接口记录中的完整快照计数、地址顺序、可选索引和链路类型兼容、CSV 字段与隐私边界也与源码一致。
+
+| 并行记录 | 只读核对的主线文件 | 核对结果 |
+| --- | --- | --- |
+| `container-export.md` | `Containers.tsx`、`containerList.ts`、`containerExport.ts`、`containers.rs`、预览数据和两个容器测试脚本 | 状态分组、独立占比、七列 CSV、空结果和失败保留均一致 |
+| `disk-export.md` | `Disks.tsx`、`diskList.ts`、`diskExport.ts`、`filesystems.rs`、预览数据和两个磁盘测试脚本 | 完整挂载点汇总、BigInt 容量、六列 CSV、排序和上限均一致 |
+| `interface-export.md` | `Interfaces.tsx`、`interfaceList.ts`、`interfaceExport.ts`、`interfaces.rs`、预览数据和两个接口测试脚本 | 汇总、搜索、七列 CSV 和当前 IPC 留空字段一致，记录有一处职责文字偏差，见下文 |
+| `service-export.md` | `Services.tsx`、`serviceList.ts`、`serviceExport.ts`、`services.rs`、`journal.rs`、预览数据和两个服务测试脚本 | 五类状态、失败占比、五列 CSV、服务名单校验和失败保留均一致 |
+
+发现一处记录文字与源码职责不完全相同。`docs/parallel/interface-export.md` 的改动清单把“每个接口地址展开为一行”写在 `src/Interfaces.tsx` 项下，源码实际由 `src/interfaceExport.ts` 的 `expandInterfaceRows` 负责 CSV 行展开，界面仍按接口一行展示并在行内按 IPv4、IPv6 分组地址。没有发现其他四份记录与已合并源码的行为或字段冲突，未修改源码或并行记录。
 
 ## 已运行验证与真实结果
 
-**网络接口面板本地验证**　2026-12-30 UTC（纽约当地 2026-12-29），基线 `master` 的 `49a97fb`。使用项目内 `.local/` 缓存、Node.js 22.14.0 和 Rust 1.101.0 stable，Cargo 使用离线模式和锁文件。新增测试只用虚构数据、浏览器演示与模拟 IPC。既有用例包含本机 Linux 指标采样、临时目录和回环测试。未连接真实 SSH 主机，未执行实际远端 `ip` 查询，未安装系统包。
+### 当前文档整合复验
 
-| 命令或检查 | 实际结果 |
+使用项目内缓存、Node.js 22.14.0 和 npm 10.9.2，只用假数据，未连接主机。
+
+| 命令或检查 | 真实结果 |
 | --- | --- |
-| `npm run build` | TypeScript 5.8.3 与 Vite 6.4.6 通过，86 个模块，`dist/` 共 6 个文件、747,348 字节 |
-| `node --experimental-strip-types --test scripts/test-*.mjs` | 60 通过，0 失败、取消或跳过。新增网络 5 项，覆盖管理状态计数、接口名、MAC、IPv4、IPv6 与前缀匹配、零匹配和空快照。类型剥离仍为实验性 |
-| `cargo test --offline --locked -- --include-ignored` | 根工作区 `ops-core` 19 通过，含本机 Linux 指标采样 |
-| `cargo test --offline --locked --manifest-path crates/ops-ssh/Cargo.toml -- --quiet` | 231 通过。118 项单元测试（含网络 11 项）、17 项审计（含网络 1 项）、14 项连接与备份、10 项指纹、11 项转发规则、11 项指标、9 项跳板、9 项设置、7 项片段、17 项 OpenSSH 导入、8 项收藏与最近使用 |
-| `cargo test --offline --locked --manifest-path crates/ops-mcp/Cargo.toml` | 13 通过，含 1 项单元测试、12 项 stdio 子进程测试。网络工具名与固定命令的拒绝由 `ops-ssh` 新测试直接调用 MCP 参数校验及命令白名单验证 |
-| `cargo check --offline --locked --manifest-path src-tauri/Cargo.toml` | 使用 `PKG_CONFIG_PATH="$PWD/.local/gui/pkgconfig"`，默认配置和追加 `--features custom-protocol` 各通过一次 |
-| `node scripts/check-interfaces.mjs` | Chromium 143 演示通过。深色、浅色各测 1360×860、940×650、750×520、640×580、390×680，抽样最低文字对比度分别为 6.06 和 5.64。窄窗口逐个切换七个视图，核对按钮边界和点击命中、字段、计数、搜索、刷新、分屏焦点、零接口、缺少命令和 5 条静态审计。加载后操作期间 0 次网络请求 |
-| 同一网络脚本的模拟桌面 IPC | 3 个会话共 8 次查询，每次只传 `sessionId`。覆盖未连接、登录中、隐藏、防重复、首次失败、刷新失败保留与恢复、指标继续采样、标签隔离、断开重连和迟到回复。验证纯文本、1,024 个接口、单接口 128 个地址。终端输入、通用命令和加载后操作期间网络请求均为 0 次 |
-| `check-disks.mjs`、`check-ports.mjs`、`check-containers.mjs` | 三个既有快照脚本均通过演示和模拟 IPC 回归，均断言七个视图。深浅主题各测五种窗口尺寸 |
+| `npm run build` | 通过。TypeScript 5.8.3 检查和 Vite 6.4.6 生产构建完成，转换 97 个模块并生成 6 个产物 |
+| `node --experimental-strip-types --test scripts/test-*.mjs` | 207/207 通过，失败、取消、跳过和待办均为 0。Node 仍提示类型剥离是实验性功能 |
+| 四份记录与源码核对 | 逐项核对四项面板、四个导出纯函数、四个专项脚本、预览数据和 Rust 采集解析器。除接口记录的一处职责文字偏差外，其余口径一致 |
+| `git diff --check` | 本轮文档修改完成后复验，无空白错误 |
 
-**窄窗口复验**　端口脚本首次在 750×520 的刷新失败提示下测得内容高度 342 像素，可用高度 340 像素。将低高度下的紧凑标题和摘要间距用于端口与容器，保留溢出断言和列表至少 90 像素的要求。重建后按网络、磁盘、端口、容器顺序串行复验，全部通过。
+### 合并后巡检实测
 
-本轮最终结果为 **Rust 263 项通过（19 + 231 + 13），0 失败、0 忽略**，**Node 60/60**，**Tauri 编译检查 2/2**，**指定 Chromium 脚本 4/4**。**全套 Chromium 回归待合并阶段统一运行。** 本机缺 GUI 运行库，未启动或打包原生桌面。模拟 IPC 仅验证浏览器行为。真实 SSH 主机与跳板、实际远端 iproute2 输出、真实 PTY、SFTP、转发及外部 AI 客户端等仍未验收。
+以下结果是四路合并后的主线巡检实测，作为本轮交接验收基线。
+
+| 检查 | 结果 |
+| --- | --- |
+| Rust 测试 | 301/301 通过，`ops-core` 34、`ops-ssh` 243、`ops-mcp` 24 |
+| Tauri `cargo check` | 默认和 `--features custom-protocol` 两种均通过（2/2） |
+| Chromium | 30/30 个入口通过，含审计空状态回归和第四轮四个面板入口，使用本机预览、虚构数据和模拟 IPC |
+
+第四轮新增 38 项 Node 测试，容器 11、磁盘 12、网络接口 4、服务 11，连同此前 169 项为 207 项。构建、Node 测试和文档核对均在本轮重新执行。Rust、Tauri 和 Chromium 的数字沿用合并后巡检实测，未在本轮再次运行。
+
+**验收边界**　只用假数据，未安装系统包，未启动原生桌面，未连接真实主机。编译检查、模拟 IPC 和 Chromium 入口不能验证实际 SSH、PTY、远端命令输出、原生存储、系统剪贴板、浏览器或 WebView 下载落盘、表格软件导入和打包安装。
 
 ### 本工作区复验 shell
 
-以下命令在项目根的新 shell 中运行。沿用已准备好的 `.local/` 缓存和锁文件。只复验本轮指定的四个 Chromium 脚本，使用项目内 .local/browser/ 中的 Puppeteer 和 Chromium。
+在新 shell 的项目根执行，`$PWD` 为主线根目录。沿用项目内缓存，复跑构建和 Node 测试。
 
 ```bash
 export PATH="$HOME/workspace/tools/node/bin:$HOME/.cargo/bin:$PATH"
@@ -46,47 +79,41 @@ export HOME="$PWD/.local/home" XDG_CONFIG_HOME="$PWD/.local/config" XDG_CACHE_HO
 export TMPDIR="$PWD/.local/tmp" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export CARGO_BUILD_JOBS=2
 mkdir -p "$HOME" "$CARGO_HOME" "$TMPDIR"
-npm run build
-node --experimental-strip-types --test scripts/test-*.mjs
-cargo test --offline --locked -- --include-ignored
-cargo test --offline --locked --manifest-path crates/ops-ssh/Cargo.toml -- --quiet
-cargo test --offline --locked --manifest-path crates/ops-mcp/Cargo.toml
-PKG_CONFIG_PATH="$PWD/.local/gui/pkgconfig" cargo check --offline --locked --manifest-path src-tauri/Cargo.toml
-PKG_CONFIG_PATH="$PWD/.local/gui/pkgconfig" cargo check --offline --locked --manifest-path src-tauri/Cargo.toml --features custom-protocol
 (
 set -e
 unset ONLY_MOCK
-node scripts/check-interfaces.mjs
-node scripts/check-disks.mjs
-node scripts/check-ports.mjs
-node scripts/check-containers.mjs
+export npm_config_offline=true npm_config_logs_max=0 npm_config_update_notifier=false
+npm run build
+node --experimental-strip-types --test scripts/test-*.mjs
 )
 ```
 
 ## 未完成与下一步第一条指令
 
-**下一步第一条指令**　在合并阶段先读项目根四份文档，执行 `git status -sb` 核对合并后的工作区，确认网络接口、MCP 硬化、状态解析与传输队列筛选的改动和回归脚本都已纳入，再复验生产构建、Node、三组 Rust 和两种 Tauri 检查，更新合并后的实际总数。
+**提交状态**　已按指定身份尝试一次 `git add README.md HANDOFF.md` 和 `git -c user.name='小岚' -c user.email='yaolong-lanlan@muse.ai' commit -m 'docs: integrate fourth round exports'`。沙箱无法创建 `.git/index.lock`，两步均退出码 128，未重试。HEAD 仍为 `398fe35`，两份文档改动保留在工作区且未暂存。
 
-1. **全套 Chromium 回归待合并阶段统一跑**。沿用上方环境，生产构建后串行执行下列脚本。按合并后实际新增的脚本补齐检查。以下完整循环本轮未执行。
+**下一步第一条指令**　执行 `git status -sb`，确认仍在 `master`、只剩 `README.md` 和 `HANDOFF.md` 改动。待 Git 元数据可写时，核对差异后只提交这两个文件。
 
-```bash
-(
-set -e
-unset ONLY_MOCK
-for panel in split terminal-export interfaces disks ports containers processes broadcast services; do
-  node "scripts/check-$panel.mjs"
-done
-for script in quick-connect-check ssh-config-check search-check settings-check transfers-check metrics-check check audit-check fingerprint-check health-check jump-check backup-check forward-check remote-check groups-check snippets-check; do
-  node ".local/browser/$script.mjs"
-done
-)
-```
-
-2. 本机缺 GUI 运行库。后续在具备运行库与图形会话的桌面机用 `HARBOR_SSH_DATA="$PWD/.local/interfaces-acceptance" npm run tauri dev` 启动，使用独立假数据检查未连接提示、七个视图、最窄窗口、主题、键盘与焦点。不要选择个人配置或凭据。
-3. 仅另获明确授权后，在隔离 Linux 测试主机上对照不同 iproute2 版本的 JSON，核对直连、多级跳板、回环、虚拟接口、管理状态与载波、无地址和多地址、IPv6、缺少命令、权限、非零退出、超限和超时。检查无额外登录、真实 PTY 无面板输入、共享连接占用、断开重连、迟到响应、指标采样、审计及备份隔离。
-4. 按 [README 尚待桌面验收清单](README.md#尚待桌面验收) 继续既有功能验收，包括磁盘与端口、导出与设置焦点、指纹与认证、双 PTY、SFTP、三类转发和外部 AI 客户端。退出开发程序后在完整桌面环境执行 `npm run tauri build` 并测试安装包。
+后续桌面验收仍待在具备运行库和图形会话的桌面机进行。使用 `HARBOR_SSH_DATA="$PWD/.local/merge-acceptance" npm run tauri dev` 和独立假数据，分别检查四个新增面板的窄窗、主题、焦点、刷新失败保留、空结果禁用、下载文件实际落盘和表格软件显示。仅另获明确授权后，在隔离 Linux 测试主机核对真实 Docker、GNU `df`、iproute2、systemd 输出、权限、版本、超限、超时、共享通道、断开和迟到回复。真实 PTY、SFTP、三类转发、外部 AI 客户端接入、打包和安装仍待验收，其他条目见 [README 尚待桌面验收](README.md#尚待桌面验收)。
 
 ## 关键约束与已排雷结论
+
+- **工作范围**　只在本项目主线操作，不触碰其他 worktree。遵守根目录 `AGENTS.md`，不读凭据或配置目录，不把真实密钥写入代码、日志、文档或测试。只用假数据和临时目录，不连真实主机，不安装系统包。
+- **转发规则**　`Forwards.tsx` 按当前连接的规则 ID 合并已保存规则和启动中、运行中的快照。`forwardList.ts` 按名称或单个端点、类型、状态取交集。状态可用时缺项归已停止，读取失败时指定状态无匹配，选全部状态仍可搜索。规则文件读取失败时仍可停止活动转发。筛选不影响完整规则校验、轮询或启停。JSON 仅取 `id`、`profileId`、`name`、`type`、`localHost`、`localPort`，本地另取 `targetHost`、`targetPort`，远程另取 `remotePort`。不序列化连接或运行状态，选中字段出现非字符串、非数字值时整批拒绝。
+- **指纹列表**　`fingerprintList.ts` 只对名称、登录地址和有效指纹片段做忽略大小写的搜索，不放宽指纹核验。按连接自身的「已固定」「未固定」「格式异常」状态筛选，跳板链与状态计数使用完整列表。`Fingerprints.tsx` 即使隐藏异常行也禁止所有连接的指纹导入和重置。读取中、失败或零匹配时禁止下载。JSON / CSV 仅取 `name,host,port,status,fingerprint`，「未固定」与「格式异常」保留不同的状态值，两者的指纹在 JSON 中均为 `null`，CSV 中均留空。异常原文不搜索、不导出。`Profile` 不含主机密钥算法，不能从 `SHA256:` 推断密钥类型。
+- **进程汇总**　`Processes.tsx` 和 `processExport.ts` 共用表格的 `matches`。CPU 生命周期平均值、内存百分比分别降序取前三，内存并列先按 RSS 降序，最后按 PID 升序，不合并同名进程。排序只改变表格和 CSV 行序。九列按面板显示，百分比一位小数、RSS 用 MiB、状态带中文说明。导出包含用户名和进程名，不含命令参数。
+- **端口范围**　`Ports.tsx` 调用 `portRisk.ts` 分 TCP、UDP 按完整快照的套接字行计数。`*`、`0.0.0.0` 与 IPv6 未指定地址归「全部地址」，`127.0.0.0/8`、`::1` 和 IPv4 映射的回环地址归「仅本机」，其他地址保留在总数、列表和导出中，不计入上述两类。分类忽略接口后缀，实际接口限制仍生效，不能推断外部可达性。九个端口的常见用途仅按端口号标注，不参与搜索、排序或告警。CSV 按匹配顺序取 `protocol,port,address,scope,service_hint,processes`，原地址不改写，一行保留全部可见进程与 PID，缺项留空。
+- **筛选与下载**　八个巡检面板的筛选和导出都在前端处理，导出按当前列表顺序取全部匹配行，零匹配禁用。不新增 IPC、审计、自动存储或 MCP 工具。进程、端口、容器、磁盘、网络接口和服务在刷新中或失败后仍可导出保留的上次成功结果。文件名取点击时本机日期。CSV 使用 CRLF，转义引号、逗号和换行，对公式前缀加单引号。进程、端口、容器、磁盘、网络接口和服务 CSV 带 BOM，还处理全角前缀和格式控制字符。指纹 CSV 不带 BOM。明文文件的字段、风险和文件名见 [README](README.md#下载筛选结果)。
+- **审计日志**　读取中、无记录和筛选无匹配是三种状态。清除筛选重置五项条件和页码，不调用 `clear_audit`。每页 80 条，JSON / CSV 取全部匹配页的 15 个事件字段。清空日志仍需二次确认并包含隐藏记录。SFTP 取消只在全部结果中出现。
+- **服务日志**　服务列表须经过 `list_services_for_panel`，以本连接最近一次成功的名单精确校验单元名。查询失败保留名单，成功零项清空。只允许 50、100、200、500 行，复用共享阻塞连接。标准输出和错误合计最多 1 MiB，单行 JSON 最多 16 KiB。通信和解析细节见[服务日志记录](docs/parallel/journal.md)。查询不写 PTY、不向 MCP 开放、不提权、不自动重试。
+- **日志审计**　读取复用 `services/listServices`，复制复用 `terminal/copyTerminal`，不能按静态动作单独识别日志操作。复制回执只传 `sessionId`、`success`。单元名、消息和过滤词不入审计，日志不进备份、指标历史或本地存储。演示只模拟复制。
+- **指标历史**　「全部」查询 168 小时，最多 100,800 条采样。`metric_history` 每项最多返回 800 个趋势点。三项使用率保留全量统计，CSV 按毫秒合并返回点，不插值。仅在在线面板的读数与历史行唯一匹配且写入未报错时补入负载、运行秒数和容量。离线导出这些列留空。
+- **命令片段**　导出已加载的全部个人片段，只取名称、命令和说明。输入限 2 MiB 和 21,000 条。先校验再按去除首尾空白的名称区分大小写查重。按当前快照优先保留已有记录和批内首条有效项。确认后逐条调用 `save_snippet`，没有批量事务。停止时等待当前请求，成功项不回滚。导入不写 PTY。
+- **保存边界**　转发规则、指纹、进程、端口、容器、磁盘、网络接口、服务、审计、指标和片段的导出均用浏览器 Blob 和临时链接，页面无法确认是否落盘。新增四类 CSV 会主动产生含远端信息的明文副本。请勿将模拟检查写成系统剪贴板、原生保存或真实远端验收。
+
+- `tools/call` 要求对象 `params` 和字符串 `name`。缺少 `arguments` 等同于 `{}`，`list_servers` 正常，其余工具由原有参数校验拒绝并记失败。显式非对象（含 `null`）返回 `-32602 Invalid params`，不查目标、不审计。合法通知静默跳过，未知工具仍按 `unknown` 记录。四工具、九条静态命令、逐次授权和指纹校验保持不变。
+- 主机状态保留原始 LF，禁止在解析前裁掉换行。恰好两次 CPU 读数以及各一次的 `total`、`available`、`disk`、`load`、`up` 才构成完整批次。警告、空行、重复、截断、计数增量或容量异常会导致整批失败。
+- 队列中 `matches` 只用于渲染任务行。同名冲突计入等待，隐藏冲突仍可处理。计数、总进度、两种清除操作和冲突选择使用完整队列。搜索和筛选仅在弹窗内存中生效，关闭即清空，不新增 IPC 或审计。
 
 - 网络接口面板要求远端 Linux 有 `env` 与支持 JSON 的 iproute2 `ip`。已登录会话只通过共享阻塞连接的独立 exec 通道发送以下静态命令。等锁约 3 秒，单次 SSH 阻塞调用超时 15 秒。不接受用户参数、不创建连接、不写 PTY、不提权、不重试、不回退到 `ifconfig` 或交互 shell，不提供任何写操作。
 
@@ -95,8 +122,8 @@ env LC_ALL=C ip -j address show
 ```
 
 - 成功要求零退出码和完整 JSON 数组。只有空数组代表零接口。合并输出最多 512 KiB，最多 1,024 个接口，每个接口的 IPv4 和 IPv6 合计最多 128 个地址。接口索引及名称分别唯一。名称限 15 个 UTF-8 字节，链路类型限 32 字节，MAC 形如六组两位十六进制，IP 最多 45 字节，前缀分别为 0–32 和 0–128。格式限制详见 README。拒绝非法 UTF-8、字段内的控制字符与双向控制符、重复键、位置数组、畸形记录和超限。额外字段的键与字符串值限 256 字节，逐项验证后丢弃，防止重复键覆盖前一个无效值。
-- 按 `flags` 的 `UP` 统计管理状态，链路 `operstate` 另列。接口按返回顺序显示，搜索仅匹配名称、MAC 或单条带前缀的 IP。完整快照计数，分屏跟随焦点。按会话 ID 隔离，首次可见查询一次，之后手动刷新。收起和隐藏保留，失败保留上次结果和成功时间，断开销毁。切换视图不会重启指标采样或终端。
-- 审计 `interfaces/listInterfaces` 仅保留「读取网络接口」、已识别连接名与 ID、成败及通用元数据。未知会话目标为空。禁止写入接口名、IP、MAC、数量、搜索词、命令或错误原文。快照与搜索仅存会话内存，界面提醒请勿外发，不进入备份或指标历史。MCP 不新增工具，白名单拒绝该命令。
+- 按 `flags` 的 `UP` 统计管理状态，链路 `operstate` 另列。接口按返回顺序显示，搜索仅匹配名称、MAC 或单条带前缀的 IP。完整快照汇总接口总数、UP 数量、IPv4 地址条目数和 IPv6 地址条目数，筛选不改变汇总。CSV 按匹配接口顺序展开地址，列为接口名、索引、状态、链路类型、MAC、地址族和带前缀地址。当前 IPC 未传索引与链路类型，导出对应列留空。分屏跟随焦点，按会话 ID 隔离，首次可见查询一次，之后手动刷新。收起和隐藏保留，失败保留上次结果和成功时间，断开销毁。切换视图不会重启指标采样或终端。
+- 审计 `interfaces/listInterfaces` 仅保留「读取网络接口」、已识别连接名与 ID、成败及通用元数据。未知会话目标为空。禁止写入接口名、IP、MAC、数量、搜索词、命令或错误原文。快照与搜索仅存会话内存，用户主动下载的 CSV 会产生明文副本，界面提醒请勿外发，不进入备份或指标历史。MCP 不新增工具，白名单拒绝该命令。
 
 - 磁盘面板只用已有的共享阻塞连接，等锁约 3 秒，SSH 单次阻塞调用超时 15 秒。只发送以下静态命令，不新建 SSH、不拼入参数、不写 PTY、不提权、不重试、不回退交互 shell。远端需要 Linux、GNU coreutils `df`、`env`、`&&` 和 `printf`。
 
@@ -106,8 +133,8 @@ env LC_ALL=C df -P -k && printf 'HARBOR_DISKS_END\n'
 
 - 要求退出码为零、英文 POSIX 表头、至少一条完整数据行和完整结束标记加 LF。GNU `df` 没有处理任何文件系统时会报错，只有表头时不能当作零项。拒绝含空白的挂载点或来源，不拼接多余列。按默认 `df` 返回行计数，`tmpfs`、`overlay` 等有则全部显示，`proc`、`sysfs` 等可能被 `df` 自身排除。不合并同一来源的不同挂载点，重复挂载点整批失败。
 - 合并输出和标记最多 512 KiB，2,048 项，每行 16 KiB，来源和绝对挂载点各限 4,096 个 UTF-8 字节。容量为非负安全整数 KiB，使用率为 0–100 的整数百分比。按已用与可用检查百分比，考虑各数向上取整和保留空间。不支持负可用量或非数字容量。非法 UTF-8、控制字符、双向文本控制符、截断、坏行、超限均整批失败。
-- 搜索只匹配挂载点和来源。完整快照计数，≥90% 标记高使用率，与原有根分区指标及告警无关。使用率默认降序，可用空间首次升序，重复点击反转，同值按挂载点升序。会话 ID 隔离，首次可见查询一次，之后手动刷新。收起与隐藏保留，失败保留上次成功时间和列表，断开销毁，分屏跟随焦点。切换视图不触碰终端创建和指标定时器。
-- 审计 `filesystems/listFilesystems` 只记「读取文件系统容量」、可识别连接名与 ID、成败及通用元数据。未知会话目标留空。不要写入挂载点、来源、容量、搜索词、命令或错误原文。快照仅在会话内存中。MCP 的 `exec_command` 仍允许原有 `df -h`，精确白名单拒绝面板命令。面板与原有终端片段及指标采样 `df -Pk /` 分开。
+- 搜索只匹配挂载点和来源。完整快照计数，≥90% 标记高使用率，与原有根分区指标及告警无关。总容量和总可用空间按每个挂载点逐行用 `BigInt` 累加，同一来源的不同挂载点重复计入，按 1024 进制显示到 ZiB。使用率默认降序，可用空间首次升序，重复点击反转，同值按挂载点升序。CSV 按当前排序的匹配行导出六列，容量保留原始 KiB，使用率带百分号。会话 ID 隔离，首次可见查询一次，之后手动刷新。收起与隐藏保留，失败保留上次成功时间和列表，断开销毁，分屏跟随焦点。切换视图不触碰终端创建和指标定时器。
+- 审计 `filesystems/listFilesystems` 只记「读取文件系统容量」、可识别连接名与 ID、成败及通用元数据。未知会话目标留空。不要写入挂载点、来源、容量、搜索词、命令或错误原文。快照仅在会话内存中，用户主动下载的 CSV 含远端来源与挂载路径。MCP 的 `exec_command` 仍允许原有 `df -h`，精确白名单拒绝面板命令。面板与原有终端片段及指标采样 `df -Pk /` 分开。
 
 - 端口面板只发送下方固定命令，要求远端 Linux 有支持这些选项的 iproute2 `ss`。使用已验证指纹和认证的共享阻塞连接。等锁约 3 秒，阻塞调用各 15 秒，返回前复核原连接引用和取消标志。不新建 SSH、不进 PTY、不拼接参数、不提权、不重试、不回退 `netstat` 或交互 shell，不提供任何写操作。内置命令片段 `ss -lntu` 是另一项须用户主动选择的功能。
 
@@ -117,7 +144,7 @@ env LC_ALL=C ss -H -O -l -n -t -u -p && printf 'HARBOR_PORTS_END\n'
 
 - 只接受 TCP LISTEN 和 UDP UNCONN，按套接字行计数，保留同端点的多条记录。进程字段缺失可接受，界面提示可能权限不足。存在时须完整解析全部进程描述，按 PID 和名称去重，不下发文件描述符。零退出且只有完整标记加 LF 才表示零监听。合并输出和标记最多 512 KiB，最多 2,048 项，每行 32 KiB，地址 64 字节，接口 15 字节，进程名 255 字节，每行最多 256 个进程描述。控制字符、双向文本控制符、非法 UTF-8、坏行、超限、非零退出或截断均整批失败。尚未用真实 `ss` 核对不同版本的输出。
 - 搜索只匹配端口、地址和进程名，协议筛选不影响全量计数。TCP 在前，UDP 在后，然后按端口数字、地址文本及可见进程 PID 和名称升序。每个在线会话按 ID 独立挂载，首次显示查询一次，之后手动刷新。隐藏保留，失败保留上次快照和成功时间，断开销毁，分屏跟随焦点。右栏可见性不加入指标计时器或终端创建逻辑的依赖。
-- 审计 `ports/listPorts` 仅包含「读取监听端口」、已识别连接名和 ID、成败及通用元数据。未知会话留空目标。禁止记录地址、端口、进程名、远端 PID、搜索词、命令或错误原文。快照与筛选不落盘、不进备份，MCP 保持原四工具，白名单拒绝此命令。
+- 审计 `ports/listPorts` 仅包含「读取监听端口」、已识别连接名和 ID、成败及通用元数据。未知会话留空目标。禁止记录地址、端口、进程名、远端 PID、搜索词、命令或错误原文。应用不自动保存快照或筛选条件，也不将其写入备份。用户主动下载的 CSV 含明文地址和进程信息。MCP 保持原四工具，白名单拒绝此命令。
 - 设置异步保存后，下一帧可能早于 React 提交，仍打开的模态框会拦住终端聚焦。要在移除弹窗之后恢复活动窗格焦点。导出、广播和快速连接沿用各自的原焦点恢复，不能用一条全局逻辑抢走搜索框焦点。
 
 - 文本只来自 xterm 当前活动缓冲区的渲染单元格，不拼入其他会话或替代屏幕后方的历史。保留缩进和行间空行，去掉行末普通空格与末尾空行，LF 分行，无额外结尾换行。设置限制保留的屏幕行，导出另限最近 10,000 个逻辑行及 1 MiB，字节截取不能切断字符。预览仅显示末段。复制和保存使用打开时的同一快照，先提醒，不另做二次确认。
@@ -126,8 +153,8 @@ env LC_ALL=C ss -H -O -l -n -t -u -p && printf 'HARBOR_PORTS_END\n'
 
 - Docker 查询固定为 README 的 `docker --host=unix:///var/run/docker.sock ps --all --format` 模板加成功结束标记。要求远端已安装支持对应字段和 `json` 函数的 Docker CLI，当前账号已有 Docker 权限或等价只读访问。固定远端本机套接字，避免 Docker 上下文另连其他主机。只提供其他路径的 rootless 或自定义套接字不支持。不要拼接参数、读取启动命令或标签、提权、回退 shell、自动重试或新增容器操作。
 - 退出码必须为零，末行必须是完整的 `HARBOR_DOCKER_END` 和 LF。只有标记才表示合法零容器。合并标准输出、错误及标记最多 512 KiB、2,048 个容器。短 ID 固定 12 位小写十六进制，名称、镜像、状态说明、创建时间和端口摘要分别限 255、512、256、64、2,048 个 UTF-8 字节。每行只收七个具名字段，拒绝数组、重复 ID 和字段、未知字段、非法时刻、非法 UTF-8、控制字符和双向文本控制符。任何坏行整批失败。
-- 按 `State` 归类。`running` 为运行中，`exited` 为已停止，`created`、`paused`、`restarting`、`removing`、`dead` 为其他。健康检查仅显示在状态说明中。运行中优先，再按名称忽略大小写升序，短 ID 升序打破平局。搜索仅匹配名称、镜像和短 ID，计数始终基于完整快照。
-- 审计类别 `containers`、动作 `listContainers`，只记录「读取 Docker 容器状态」、已识别连接名和 ID、成败与通用元数据。MCP 保持四工具，精确白名单拒绝固定命令。容器数据与筛选只在各会话内存中。共用连接锁等待约 3 秒，SSH 单次阻塞调用 15 秒。视图首次可见时查询一次，之后手动刷新。断开销毁，失败保留上次成功列表和时间。
+- 按 `State` 归类。`running` 为运行中，`exited` 为已停止，`created`、`paused`、`restarting`、`removing`、`dead` 为其他。健康检查仅显示在状态说明中。完整快照的四组计数各自除以总数并四舍五入到整数，空快照全为零，三组占比合计允许为 99%、100% 或 101%。运行中优先，再按名称忽略大小写升序，短 ID 升序打破平局。搜索仅匹配名称、镜像和短 ID，计数始终基于完整快照。CSV 只导出当前匹配行的短 ID、名称、镜像、状态、状态说明、创建时间和端口摘要。
+- 审计类别 `containers`、动作 `listContainers`，只记录「读取 Docker 容器状态」、已识别连接名和 ID、成败与通用元数据。MCP 保持四工具，精确白名单拒绝固定命令。容器数据与筛选只在各会话内存中，用户主动下载的 CSV 含容器名称、镜像和端口信息。共用连接锁等待约 3 秒，SSH 单次阻塞调用 15 秒。视图首次可见时查询一次，之后手动刷新。断开销毁，失败保留上次成功列表和时间。
 
 - 同一会话 ID 始终作为同一个父节点下 `TerminalPane` 的 React key。不能按左右位置重排或重复挂载终端。隐藏标签仍有布局，窗格的可见性与活动状态分开。应用设置、分屏、弹窗、搜索、右栏视图都不要加入创建终端的 effect 依赖。普通输入用活动状态和弹窗状态把关，用户明确确认的广播仍可写入选中的后台会话。
 - 已断开标签可作为只读窗格查看历史。重连才创建新会话，退出分屏。按会话 ID 而非连接 ID 关联尺寸、回溯、队列和回调。分屏与比例只在页面内存中，不向连接文件、设置、备份、审计或 MCP 添加字段。
@@ -141,7 +168,7 @@ env LC_ALL=C ps -e -ww -o pid=PID -o ppid=PPID -o user:64=USER -o pcpu=CPU -o pm
 ```
 
 - 固定英文表头用来区分合法零项与缺失输出。必须成功退出，最后一行也必须有换行。只按 ASCII 空格提取前八列，保留末列进程名内部空格。输出含错误流合计最多 512 KiB，固定表头之外最多 2,048 行。用户和进程名限 64、255 个 UTF-8 字节，数值、状态和时长另有格式与长度限制。非法 UTF-8、控制字符或双向文本控制符、空行、坏字段、重复 PID 和超限均整批失败。
-- CPU% 是进程生命周期平均值，多核可超过 100%。默认 CPU 降序，切到内存默认降序，内存百分比相同再看 RSS，切到 PID 默认升序，重复选择反转。搜索只按名称、用户、PID 匹配，数据和排序只保存在各在线会话内存。隐藏保留，断开销毁，失败不清掉上次快照和成功时间。只查询首次可见的标签或用户手动刷新的标签，切换视图不重启指标定时器。
+- CPU% 是进程生命周期平均值，多核可超过 100%。默认 CPU 降序，切到内存默认降序，内存百分比相同再看 RSS，切到 PID 默认升序，重复选择反转。搜索只按名称、用户、PID 匹配，各在线会话在内存中独立维护数据和排序，用户可主动下载当前匹配行。隐藏保留，断开销毁，失败不清掉上次快照和成功时间。只查询首次可见的标签或用户手动刷新的标签，切换视图不重启指标定时器。
 - 进程审计类别 `processes`，动作 `listProcesses`，未知会话不记录目标。不要加入进程号、用户名、进程名、筛选词、命令或错误原文。审计自带的 `processId` 只标识本机写入端。MCP 不暴露进程面板，也不允许用 `exec_command` 执行该固定命令。
 
 - 广播选择只按本次会话 ID，当前标签没有特殊权限。确认前断开要剔除，核对中断开要回到编辑。确认后按原名单逐个尝试，已关闭的会话仍在结果中记为失败，不能用同一连接的新会话替换。发送锁和进度位于面板外，收起不会中止或重新提交。
@@ -152,7 +179,7 @@ env LC_ALL=C ps -e -ww -o pid=PID -o ppid=PPID -o user:64=USER -o pcpu=CPU -o pm
 - 服务查询固定为 `env LC_ALL=C SYSTEMD_COLORS=0 systemctl list-units --type=service --all --output=json --full --no-pager --no-ask-password`，仅查系统管理器当前加载的服务单元。不要把它加入通用命令白名单，不拼接名称或参数，不回退到交互 shell。要求远端支持该命令的 JSON 输出。错误流和标准输出共用 256 KiB 限制，成功时混入警告导致 JSON 非法也会整批报错。
 - 最多 4,096 行、2,048 个服务。名称、每个状态和描述分别限 255、64、2,048 个 UTF-8 字节。拒绝重复名称、控制字符和双向文本控制符等异常。合法 `[]` 代表零项，空输出或坏行整批失败，避免低估失败数。边界复核发现 Serde 默认能按字段顺序接受位置数组，已用具名状态字段展开并加入回归样例，桌面仍只收到五个平铺字段。
 - 服务请求等共享连接锁最多约 3 秒，等待时检查断开标志。SSH 阻塞调用超时沿用 15 秒，并非整次请求总时限。网络操作不持有会话表锁，返回前复核原连接。服务查询不调用指标历史写入路径。审计动作不接受列表、搜索词或错误参数，无法识别会话时留空目标。
-- 服务视图首次可见时查询一次，之后手动刷新。搜索只匹配名称、描述，统计基于完整成功快照。`active/running` 算运行中，`failed` 算失败，`inactive` 算已停止，其余含 `active/exited` 归其他。各在线标签由会话 ID 隔离，隐藏时保留内存状态，失败保留上次结果和时间，断开后销毁。不要把右栏切换加入指标定时器或终端创建的 effect 依赖。
+- 服务视图首次可见时查询一次，之后手动刷新。搜索只匹配名称、描述，统计基于完整成功快照。`active/running` 算运行中，`failed` 算失败，`inactive` 算已停止，其余含 `active/exited` 归其他。失败占比以完整服务数为分母并四舍五入到整数，空快照为 0%。CSV 按当前服务列表导出单元名、加载状态、活动状态、子状态和描述五列。各在线标签由会话 ID 隔离，隐藏时保留内存状态，失败保留上次结果和时间，断开后销毁。用户主动下载的 CSV 含单元名和描述等明文。不要把右栏切换加入指标定时器或终端创建的 effect 依赖。
 
 - 本机收藏和时间只存在 `servers.json` 的对应记录中，未收藏或无时间时省略字段。旧客户端可能拒绝含新增字段的本机文件，跨版本迁移使用 v1 导出。不可将存储列表本身按使用情况排序，MCP 即使不返回时间也可能由顺序泄露。收藏标记、最近使用字段和搜索词不进审计，原有终端成功与失败审计保留。
 - 连接时允许同时收藏。不能因星标或其他会话更新跳板使用时间而误判登录路径变化，仍须比对所有其他字段。桌面连接回复只把指纹和时间合并到当前列表，避免覆盖并发星标。首次指纹写入失败必须中止会话。时间来自本机，时钟回拨可能影响排序。每次切换标签不更新使用时间。
@@ -179,7 +206,6 @@ env LC_ALL=C ps -e -ww -o pid=PID -o ppid=PPID -o user:64=USER -o pcpu=CPU -o pm
 - 审计是本机明文，来源和 PID 仅标识写入端。MCP 不新增工具，不信任调用者传来的身份。只记命中白名单的静态命令、已保存目标或能识别的 UUID。不要把请求、错误、终端输入输出、配置内容或路径直接序列化进事件。不要在名称、ID 或文件名中填写秘密。配置备份与 SFTP 下载禁止选用数据目录中的审计文件作为目的地。
 - 写日志是尽力而为。文件锁竞争约 500 毫秒后放弃，权限、磁盘和进程退出均可能造成缺失。桌面退出会请求线程收尾，最多轮询约 1 秒，阻塞中的建连可能来不及记录。读取或清空失败应向用户报错。不可用锁当前日志文件的办法代替独立的 `audit.lock`，轮转会改变当前文件。不要在服务运行时删除锁文件。
 - 统计区分测试进程、浏览器模拟和原生验证。先前的跨进程审计测试使用 4 个真实 MCP 子进程，桌面写入方由 Rust 测试进程调用共享实现模拟。浏览器只能验证页面与模拟 IPC，工作区内的脚本和 Puppeteer 依赖位于 `.local/browser/`。模拟 Tauri 需要在页面载入前设置 `window.isTauri=true`。
-- 继续遵守 AGENTS.md。只操作本项目，不读凭据或配置目录，不在代码、文档、日志或测试中放入真实密钥。仅用假数据和临时目录，不连真实主机，不在本机安装系统包或拼凑 GUI 运行库。
 - 个人命令是本机明文数据。仅用户点击填入才向当前 PTY 发送原文，应在 shell 等待命令时使用。片段与 MCP 完全隔离，保持 SSH 指纹严格校验、MCP 显式授权及命令白名单精确匹配。
 - Cargo 直连官方索引曾超时。前期已将校验过的官方包缓存同步至 `.local/cargo` 并关闭临时回环服务。锁文件没有本地源地址，直接使用 `--offline --locked`。前期确认 stable 缺少 rustfmt 和 Clippy，本轮未调用这两个组件。
 - 系统默认 pkg-config 缺少 GLib、GTK/GDK、WebKitGTK 等开发文件。前期核验 Ubuntu noble 索引签名和包哈希后，在 `.local/gui` 准备开发文件。项目内 pkg-config 可识别 GLib 2.80.0、GTK/GDK 3.24.41、WebKitGTK/JavaScriptCoreGTK 2.44.0、libsoup 3.4.4。该路径仅用于本工作区编译检查，切勿用于桌面链接与打包。本机仍缺 WebKitGTK、JavaScriptCoreGTK、libsoup 3 等运行库和 patchelf。

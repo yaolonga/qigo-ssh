@@ -6,6 +6,9 @@ await checkPreview(async (page,url)=>{
   const open='.status-tabs button:nth-child(2)', metrics='.status-tabs button:first-child'
   const panel='.services', rows='.service-row', input=panel+' input', select=panel+' select'
   const refresh='[aria-label="刷新服务状态"]', time='.snapshot-time time'
+  const journal='.services[aria-label="systemd 服务日志"]', logList=journal+' ol'
+  const view=rows+' .read-only', back='[aria-label="返回服务列表"]'
+  const reload='[aria-label="刷新服务日志"]', copy='[aria-label="复制可见日志"]'
   const connect=name=>'.server:has([aria-label="'+name+' 选项"]) .connect'
   const click=async s=>{await page.waitForSelector(s,{visible:true});await page.click(s)}
   const text=s=>page.$eval(s,e=>e.innerText)
@@ -20,6 +23,35 @@ await checkPreview(async (page,url)=>{
     await page.keyboard.up('Control')
     await page.keyboard.press('Backspace')
     if (q) await page.keyboard.sendCharacter(q)
+  }
+  const journalHeights=[]
+  const journalLayout=async()=>{
+    for (const [width,height] of [[390,680],[640,580],[750,520],[940,650],[1360,860]]) {
+      await page.setViewport({width,height})
+      if (width===390) {
+        await page.waitForSelector('.metrics[hidden]')
+        await click('[aria-label="状态面板"]')
+      }
+      await page.waitForSelector(logList,{visible:true})
+      const geometry=await page.$eval(journal,el=>({
+        overflow:[el,...el.querySelectorAll(':scope > *,li,li p')].filter(e=>
+          e.scrollWidth>e.clientWidth+1 || e.getBoundingClientRect().right>innerWidth+1 ||
+          (e===el && e.scrollHeight>e.clientHeight+1)
+        ).map(e=>[e.tagName,e.className,e.clientWidth,e.scrollWidth,e.clientHeight,e.scrollHeight]),
+        inaccessible:Array.from(el.querySelectorAll('button,select,input')).filter(control=>{
+          const r=control.getBoundingClientRect()
+          return r.width<24 || r.height<24 || !control.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+        }).map(control=>control.getAttribute('aria-label')),
+        wrapped:Array.from(el.querySelectorAll('h2,small')).filter(e=>
+          e.clientHeight>parseFloat(getComputedStyle(e).lineHeight)+1).map(e=>e.tagName),
+        height:el.querySelector('ol').clientHeight,
+      }))
+      assert.deepEqual(geometry.overflow,[],width+'×'+height+' '+JSON.stringify(geometry))
+      assert.deepEqual(geometry.inaccessible,[],width+'×'+height+' '+JSON.stringify(geometry))
+      assert.deepEqual(geometry.wrapped,[],width+'×'+height+' '+JSON.stringify(geometry))
+      assert.ok(geometry.height>=90)
+      journalHeights.push(geometry.height)
+    }
   }
   async function layout() {
     for (const [width,height] of [[750,520],[940,650],[1360,860]]) {
@@ -59,6 +91,19 @@ await checkPreview(async (page,url)=>{
   assert.equal((await names()).length,6)
   assert.match(await text(rows),/loaded \/ active \/ running/)
   await layout()
+  await page.evaluate(()=>{
+    window.clipboardWrites=0
+    Object.defineProperty(navigator,'clipboard',{value:{async writeText(){window.clipboardWrites++}}})
+  })
+  await click(view)
+  await waitText(logList,'演示任务已完成')
+  await waitText(journal,'敏感')
+  await journalLayout()
+  await query('启动')
+  await click(copy)
+  await waitText(journal,'已模拟复制')
+  assert.equal(await page.evaluate(()=>window.clipboardWrites),0)
+  await click(back)
   await click('.settings-button')
   await click('[aria-label="主题"] button:nth-child(2)')
   await page.waitForSelector('html[data-theme=light]')
@@ -69,6 +114,11 @@ await checkPreview(async (page,url)=>{
   assert.deepEqual(await names(),['harbor-gateway.service'])
   await query('资源同步')
   assert.deepEqual(await names(),['tide-sync.service'])
+  await click(view)
+  await waitText(logList,'tide-sync.service')
+  await journalLayout()
+  await click(back)
+  assert.equal(await page.$eval(input,e=>e.value),'资源同步')
   await page.select(select,'stopped')
   await waitText(panel,'没有匹配的服务')
   await query('')
@@ -114,6 +164,22 @@ await checkPreview(async (page,url)=>{
   // without opening a socket or granting a new IPC capability.
   await mockSnapshot(page,'list_services')
   await page.reload()
+  requests.length=0
+  await page.evaluate(()=>{
+    const bridge=window.__TAURI_INTERNALS__, invoke=bridge.invoke.bind(bridge)
+    mock.logs=[]
+    mock.receipts=[]
+    mock.copies=[]
+    Object.defineProperty(navigator,'clipboard',{value:{async writeText(text){
+      if (mock.denyCopy) throw Error('fake clipboard diagnostic')
+      mock.copies.push(text)
+    }}})
+    bridge.invoke=async(name,args)=>{
+      if (name==='read_journal') return new Promise((ok,fail)=>mock.logs.push({args,ok,fail}))
+      if (name==='audit_journal_copy') { mock.receipts.push(args); return }
+      return invoke(name,args)
+    }
+  })
   await click(open)
   await waitText('.metrics','当前未连接')
   assert.equal(await page.evaluate(()=>mock.requests.length),0)
@@ -168,4 +234,125 @@ await checkPreview(async (page,url)=>{
   assert.deepEqual(calls,[0,1,1,1,0,2].map(i=>({sessionId:sessions[i]})))
   assert.deepEqual(unexpected,[])
   console.log('mock IPC: sessionId only, duplicate prevention, out-of-order replies, literal text, retry, empty array and reconnect isolation')
+
+  const logReply=(n,entries)=>page.evaluate((n,entries)=>mock.logs[n].ok(entries),n,entries)
+  const logCalls=()=>page.evaluate(()=>mock.logs.map(x=>x.args))
+  const entry=(message,timestamp=0)=>({timestamp,message})
+  const longer='x'.repeat(247)+'.service'
+  const short='new-session.service'
+  const alpha=sessions[2], beta=sessions[1]
+  const forTab=name=>'.tab:has([aria-label="关闭 '+name+'"]) .tabname'
+  const unitView=name=>'button[aria-label="查看 '+name+' 的日志"]'
+  await click(refresh)
+  await page.evaluate(names=>mock.pending[6].ok(names.map(name=>({
+    name,load:'loaded',active:'active',sub:'running',description:'demo',
+  }))),[short,longer,'-bad.service','one\\x2dshot.service','x..y.service'])
+  await page.waitForSelector(unitView(longer))
+  assert.equal((await page.$$(view)).length,2)
+  assert.deepEqual(await logCalls(),[])
+  await click(unitView(short))
+  await page.waitForSelector(reload+':disabled')
+  await click(back)
+  await click(unitView(longer))
+  await page.waitForSelector(copy+':disabled')
+  await page.$eval(reload,e=>{e.click();e.click()})
+  assert.deepEqual(await logCalls(),[short,longer].map(unit=>({sessionId:alpha,unit,lines:200})))
+  const markup='<img src="/fake-log"> WARN [a.b]  '
+  await logReply(1,[entry(markup),entry('hidden'),entry('warn [a.b] 中文',1234)])
+  await waitText(journal,'3 / 3 行')
+  const logTime=await stamp()
+  await logReply(0,[entry('late unit')])
+  await click(metrics)
+  await click(open)
+  assert.equal(await stamp(),logTime)
+  assert.equal(await page.$(logList+' img'),null)
+  assert.doesNotMatch(await text(logList),/late unit/)
+  assert.deepEqual(await page.$$eval(select+' option',els=>els.map(e=>e.value)),['50','100','200','500'])
+  await query('.*')
+  await waitText(logList,'没有匹配的日志')
+  await page.waitForSelector(copy+':disabled')
+  await query('  wArN [a.b]  ')
+  await waitText(journal,'2 / 3 行')
+  await click(copy)
+  await waitText(journal,'已复制 2 行')
+  const clipboard='1970-01-01T00:00:00.000Z '+markup+'\n1970-01-01T00:00:01.234Z warn [a.b] 中文'
+  assert.deepEqual(await page.evaluate(()=>mock.copies),[clipboard])
+  await page.evaluate(()=>mock.denyCopy=true)
+  await click(copy)
+  await waitText(journal,'复制失败')
+  assert.doesNotMatch(await text(journal),/fake clipboard diagnostic/)
+  assert.equal((await logCalls()).length,2)
+  await page.select(select,'50')
+  await page.waitForSelector(reload+':disabled')
+  await page.waitForSelector(select+':disabled')
+  await page.evaluate(()=>mock.logs[2].fail('读取超时 fake remote diagnostic'))
+  await waitText(journal,'仍显示上次结果')
+  assert.equal(await stamp(),logTime)
+  assert.doesNotMatch(await text(journal),/fake remote diagnostic/)
+  assert.equal(await page.$$eval(logList+' p',els=>els.map(p=>p.textContent).join('\n')),clipboard)
+  await journalLayout()
+  await page.$eval(reload,e=>{e.click();e.click()})
+  await logReply(3,[])
+  await waitText(logList,'暂无日志')
+  await page.waitForSelector(copy+':disabled')
+  assert.equal(await page.$(journal+' .warning'),null)
+  assert.notEqual(await stamp(),logTime)
+  await query('')
+  await page.select(select,'100')
+  await logReply(4,[entry('恢复')])
+  await waitText(logList,'恢复')
+  await page.select(select,'500')
+  await logReply(5,Array.from({length:500},(_,i)=>entry(i===499?'x'.repeat(16000)+' tail':String(i),i)))
+  await waitText(journal,'500 / 500 行')
+  await journalLayout()
+  await query('tail')
+  await waitText(journal,'1 / 500 行')
+  const retained=await stamp()
+  await click(forTab('Beta'))
+  await waitText(panel,'暂无服务')
+  await click(refresh)
+  await respond(7,'new-session')
+  await click(view)
+  await page.evaluate(()=>mock.logs[6].fail('demo failure'))
+  await waitText(journal,'读取失败')
+  assert.equal(await page.$(time),null)
+  assert.doesNotMatch(await text(logList),/暂无日志|tail/)
+  await click(reload)
+  await click(forTab('Alpha'))
+  await logReply(7,[entry('Beta only')])
+  await waitText(journal,'1 / 500 行')
+  assert.equal(await stamp(),retained)
+  assert.equal(await page.$eval(input,e=>e.value),'tail')
+  assert.equal(await page.$eval(select,e=>e.value),'500')
+  assert.doesNotMatch(await text(logList),/Beta only/)
+  await click(reload)
+  await click('[aria-label="关闭 Alpha"]')
+  await waitText(logList,'Beta only')
+  assert.equal(await page.$eval(input,e=>e.value),'')
+  await login('Alpha')
+  await respond(8,'new-session')
+  await click(view)
+  await logReply(9,[entry('fresh only')])
+  await waitText(logList,'fresh only')
+  await logReply(8,[entry('late session')])
+  await click(forTab('Beta'))
+  await waitText(logList,'Beta only')
+  await click(forTab('Alpha'))
+  await waitText(logList,'fresh only')
+  assert.equal(await page.$eval(input,e=>e.value),'')
+  assert.equal(await page.$eval(select,e=>e.value),'200')
+  const result=await page.evaluate(()=>({sessions:mock.sessions,receipts:mock.receipts,
+    unexpected:mock.unexpected,lists:mock.requests}))
+  assert.equal(new Set(result.sessions).size,4)
+  const fresh=result.sessions[3]
+  assert.deepEqual(await logCalls(),[
+    [alpha,short,200],[alpha,longer,200],[alpha,longer,50],[alpha,longer,50],[alpha,longer,100],
+    [alpha,longer,500],[beta,short,200],[beta,short,200],[alpha,longer,500],[fresh,short,200],
+  ].map(([sessionId,unit,lines])=>({sessionId,unit,lines})))
+  assert.deepEqual(result.lists.slice(6),[alpha,beta,fresh].map(sessionId=>({sessionId})))
+  assert.deepEqual(result.receipts,[true,false].map(success=>({sessionId:alpha,success})))
+  assert.deepEqual(result.unexpected,[])
+  assert.deepEqual(requests,[])
+  console.log('journal layout checks',journalHeights.length,'minimum list height',Math.min(...journalHeights))
+  console.log('journal: 10 reads across 3 sessions, 2 copy receipts, 4 limits, 500 rows, 5 viewports, 2 themes, no unexpected IPC or post-load requests')
 })

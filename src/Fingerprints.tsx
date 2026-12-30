@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { address, fingerprintTarget, normalizeFingerprint, pinned, routeFor, type Backend, type Profile } from './api'
 import { Modal } from './Dialogs'
+import { fingerprintCsv, fingerprintFileName, fingerprintFilters, fingerprintJson, fingerprintList,
+  type FingerprintFilter, type FingerprintFormat } from './fingerprintList'
 import { Button, Icon } from './Icon'
 
 type Step =
@@ -8,7 +10,7 @@ type Step =
   | { kind:'import'; profile:Profile; pin:string }
 
 function Identity({profile:p}:{profile:Profile}) {
-  return <div className="pin-identity"><strong>{p.name}</strong><span>{address(p)}</span></div>
+  return <div className="pin-identity" style={{flexBasis:150}}><strong>{p.name}</strong><span>{address(p)}</span></div>
 }
 
 function Hops({profile,index}:{profile:Profile; index:Map<string,Profile>}) {
@@ -27,6 +29,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
 }) {
   const [step,setStep] = useState<Step>()
   const [query,search] = useState('')
+  const [filter,select] = useState<FingerprintFilter>('all')
   const [draft,setDraft] = useState('')
   const [verified,verify] = useState(false)
   const [busy,wait] = useState(true)
@@ -39,6 +42,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
   useLayoutEffect(()=>{
     if (list.current) list.current.scrollTop = scroll.current
   },[step])
+  useLayoutEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter])
 
   function change(next?:Step) {
     if (busy) return
@@ -125,35 +129,78 @@ export function Fingerprints({api,index,inUse,update,close}:{
     </Modal>
   }
 
-  const servers = readError ? [] : [...index.values()]
-  const corrupt = servers.some(p=>p.fingerprint != null && !pinned(p))
-  const needle = query.toLowerCase().trim()
-  const matches = servers.filter(p=>(p.name+' '+address(p)).toLowerCase().includes(needle))
+  const rows = readError ? [] : Array.from(index.values(),profile=>({profile,address:address(profile),fixed:pinned(profile)}))
+  const {matches,counts} = fingerprintList(rows,query,filter)
+  const corrupt = counts.invalid > 0
+  const canExport = !busy && matches.length > 0
+
+  function download(format:FingerprintFormat) {
+    if (!canExport) return
+    warn('')
+    try {
+      const csv = format === 'csv'
+      const file = new Blob([csv ? fingerprintCsv(matches) : fingerprintJson(matches)],{
+        type:csv ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8',
+      })
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(file)
+      try {
+        link.href = url
+        link.download = fingerprintFileName(format,new Date())
+        document.body.append(link)
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+      }
+    } catch { warn('无法启动指纹下载，请检查浏览器下载设置。') }
+  }
+
   return <Modal key="list" title="主机指纹" className="pin-panel" close={()=>{if (!busy) close()}}>
-    <div className="snippet-tools">
-      <div className="search"><Icon name="search"/>
-        <input type="search" aria-label="搜索指纹列表" placeholder="搜索连接、用户名或地址" value={query}
-          onChange={e=>{search(e.target.value);list.current?.scrollTo(0,0)}}/>
+    <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',margin:0,gap:8}}>
+      <div className="search" style={{flexBasis:240}}><Icon name="search"/>
+        <input type="search" aria-label="搜索指纹列表" placeholder="搜索连接、用户名、地址或指纹片段"
+          autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
       </div>
-      {!readError && <span>已固定 {servers.filter(pinned).length} / {servers.length}</span>}
-      <Button icon="refresh" label="刷新指纹列表" disabled={busy} onClick={()=>void refresh()}/>
+      <div className="fields">
+        <select aria-label="筛选指纹状态" value={filter} onChange={e=>select(e.target.value as FingerprintFilter)}>
+          {Object.entries(fingerprintFilters).map(([key,label])=>
+            <option key={key} value={key}>{label} ({counts[key as FingerprintFilter]})</option>)}
+        </select>
+        <Button icon="refresh" label="刷新指纹列表" disabled={busy} onClick={()=>void refresh()}/>
+      </div>
     </div>
-    <p role="status">{notice || (api.preview?'演示模式 · 仅在本页模拟，刷新后还原。':'仅显示本地保存的 SHA-256 指纹。请通过独立可信渠道核实变更。')}</p>
+    <div className="process-tools" style={{margin:'8px 0 0'}}>
+      <div style={{flexWrap:'wrap'}}>
+        <span role="status">显示 {matches.length} / {counts.all} 条</span>
+        {(query || filter !== 'all') && <button onClick={()=>{search('');select('all')}}>清除筛选</button>}
+      </div>
+      <div role="group" aria-label="导出匹配的主机指纹" style={{flexWrap:'wrap'}}>
+        <button disabled={!canExport} onClick={()=>download('json')}><Icon name="download" size={14}/>导出 JSON</button>
+        <button disabled={!canExport} onClick={()=>download('csv')}><Icon name="download" size={14}/>导出 CSV</button>
+      </div>
+    </div>
+    <p role="status">{notice || (api.preview
+      ? '演示模式 · 刷新页面后还原，导出会下载模拟数据。'
+      : '仅显示本地保存的 SHA-256 指纹。请通过独立可信渠道核实变更。导出文件为明文。')}</p>
     {corrupt && <div className="warning" role="alert">servers.json 中有无效指纹，请备份并修复原文件后刷新。</div>}
     {readError && <div className="warning" role="alert">{readError}</div>}
     {warning}
     <div className="pin-list" ref={list}>
-      {!matches.length && !readError && <div className="hint">{busy?'正在读取指纹…':needle?'没有匹配的连接':'尚未添加服务器'}</div>}
-      {matches.map(p=>{
-        const fixed = pinned(p)
+      {!matches.length && !readError && <div className="hint">
+        {busy?'正在读取指纹…':counts.all?'没有匹配的连接，请调整搜索词或指纹状态。':'尚未添加服务器'}
+      </div>}
+      {matches.map(({profile:p,fixed})=>{
         const locked = busy || inUse.has(p.id) || corrupt
         return <article key={p.id} className="pin-row" aria-label={p.name}>
-          <div className="pin-head">
+          <div className="pin-head" style={{flexWrap:'wrap'}}>
             <Identity profile={p}/>
             {inUse.has(p.id) && <small>请先断开会话或停止转发</small>}
-            <button className="pin-import" disabled={locked} onClick={()=>change({kind:'paste',profile:p})}>
-              <Icon name="upload" size={14}/>导入</button>
-            {fixed && <button className="danger" disabled={locked} onClick={()=>change({kind:'reset',profile:p})}>重置</button>}
+            <div className="fields">
+              <button className="pin-import" disabled={locked} onClick={()=>change({kind:'paste',profile:p})}>
+                <Icon name="upload" size={14}/>导入</button>
+              {fixed && <button className="danger" disabled={locked} onClick={()=>change({kind:'reset',profile:p})}>重置</button>}
+            </div>
           </div>
           {fixed ? <div className="pin-value">
             <Icon name="shield" size={15}/><code>{p.fingerprint}</code>

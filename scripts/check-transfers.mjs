@@ -9,6 +9,10 @@ await checkPreview(async (page,url)=>{
  const size=(sel,n)=>page.waitForFunction((s,n)=>document.querySelectorAll(s).length===n,{},sel,n)
  const close=async()=>{await click('dialog [aria-label="关闭"]');await size('dialog',0)}
  const open=()=>click('.queue-button')
+ const search='.transfer-panel input[type=search]'
+ const direction='[aria-label="筛选传输方向"]'
+ const phase='[aria-label="筛选传输状态"]'
+ const reset='.transfer-panel .reset-filters'
  const clear=async()=>{await click('.transfer-panel footer button:nth-child(2):enabled');await waitText('.transfer-list','暂无传输任务')}
  const choice='.transfer-conflict select'
  const select=async(policy,all=false)=>{
@@ -20,11 +24,20 @@ await checkPreview(async (page,url)=>{
   await click('.transfer-conflict button:enabled')
  }
  const fit=async()=>{
-  const bad=await page.$$eval('.bar,.files header,.queue-button,dialog,.transfer-conflict,.transfer-list,.transfer-row,.transfer-meter,dialog button,dialog footer',els=>els.filter(e=>{
+  const bad=await page.$$eval('.bar,.files header,.queue-button,dialog,.transfer-conflict,.transfer-list,.transfer-row,.transfer-meter,dialog button,dialog footer,dialog .snippet-tools,dialog .process-tools',els=>els.filter(e=>{
    const b=e.getBoundingClientRect()
    return e.scrollWidth>e.clientWidth+1||b.x<0||b.right>innerWidth+1||(!e.closest('.transfer-list')&&b.bottom>innerHeight+1)
   }).map(e=>[e.className,e.clientWidth,e.scrollWidth,e.getBoundingClientRect().bottom]))
   assert.deepEqual(bad,[])
+  assert.ok(await page.$eval(search,e=>e.clientWidth>=180))
+  assert.ok(await page.$$eval('.transfer-name',els=>els.every(e=>e.clientWidth>=80)))
+  assert.ok(await page.$eval('.transfer-panel',e=>e.scrollHeight<=e.clientHeight+1))
+ }
+ const narrow=async()=>{
+  for(const [width,height] of [[390,680],[640,580],[750,520]]){
+   await page.setViewport({width,height})
+   await fit()
+  }
  }
  const all=async()=>{await click('[aria-label="全选普通文件"]:enabled');await click('.batch-download')}
  await page.setViewport({width:1360,height:860})
@@ -36,11 +49,26 @@ await checkPreview(async (page,url)=>{
  await all()
  await waitText('.transfer-conflict','README.md')
  assert.equal(await count('.transfer-row.waiting'),2)
- for(const [width,height] of [[1360,860],[940,650],[750,520]]){
+ for(const [width,height] of [[1360,860],[940,650]]){
   await page.setViewport({width,height})
   await fit()
  }
+ await narrow()
+ await page.type(search,' rEaD ')
+ await click(phase+' button:nth-child(2)')
+ await click(direction+' button:last-child')
+ await size('.transfer-row',1)
+ await waitText('.transfer-list','README.md')
+ await waitText(phase,'等待 2')
+ await waitText(phase,'显示 1 / 共 2 项')
+ await click(direction+' button:nth-child(2)')
+ await waitText('.transfer-list','没有匹配的传输任务')
+ await waitText('.transfer-panel','有 1 项同名冲突被筛选隐藏')
+ await waitText('.transfer-total','已完成 0 / 2')
+ await narrow()
  await select('rename',true)
+ await click(reset)
+ assert.equal(await page.$eval(search,e=>e.value),'')
  await page.waitForFunction(()=>document.querySelector('.running progress')?.value>0)
  assert.equal(await count('.running'),1)
  await waitText('.transfer-list','README (1).md')
@@ -50,9 +78,15 @@ await checkPreview(async (page,url)=>{
  await waitText('.transfer-list','deploy (1).sh')
  assert.equal(await page.$eval('.transfer-total progress',p=>p.value),100)
  await fit()
+ await page.type(search,'(1).md')
+ await size('.transfer-row',1)
+ await waitText('.transfer-total','已完成 2 / 2')
  await clear(); await close()
- console.log('batch download, default skip, apply rename once, FIFO, speed, aggregate, clear, 3 viewport sizes')
+ console.log('batch download, combined filters, hidden conflict, batch rename, FIFO, speed, aggregate, clear hidden rows, 5 viewport sizes')
  await all()
+ await waitText('.transfer-conflict','README.md')
+ assert.equal(await count(reset),0)
+ assert.equal(await count('.transfer-row'),2)
  await select('skip')
  await waitText('.transfer-conflict','deploy.sh')
  await select('overwrite')
@@ -115,8 +149,15 @@ await checkPreview(async (page,url)=>{
  await open()
  await waitText('.transfer-list','暂无传输任务')
  await close()
+ await click('.settings-button')
+ await click('[aria-label="主题"] button:last-child')
+ await page.waitForSelector('html[data-theme=light]')
+ await close()
  await all()
  await waitText('.transfer-conflict','README.md')
+ await page.type(search,'production')
+ await size('.transfer-row',2)
+ await narrow()
  await close()
  await click('.xterm-screen')
  await page.keyboard.type('exit');await page.keyboard.press('Enter')

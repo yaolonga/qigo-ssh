@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { bytes, type Backend, type Progress, type Transfer, type TransferPolicy, type TransferSnapshot } from './api'
 import { Modal } from './Dialogs'
 import { Icon } from './Icon'
+import { directions, phases, transferCsv, transferFileName, transferStatus, transferSummary, transferTotals } from './transferExport'
 import { transferList, type DirectionFilter, type TransferFilter } from './transferList'
 
-const phases = { all:'全部', waiting:'等待', running:'传输中', completed:'已完成', failed:'失败', cancelled:'已取消' }
-const directions = { all:'全部方向', upload:'上传', download:'下载' }
 const phaseFilters = Object.keys(phases) as TransferFilter[]
 const directionFilters = Object.keys(directions) as DirectionFilter[]
 const policies = { skip:'跳过', overwrite:'覆盖', rename:'自动重命名' }
@@ -49,13 +48,18 @@ export function TransferButton({state,open}:{state:State; open:()=>void}) {
     aria-label="传输队列" onClick={open}><Icon name="forward" size={14}/>传输队列 {note}</button>
 }
 
-function Meter({value:p,title}:{value:Progress; title:string}) {
+function Meter({value:p,title,note}:{value:Progress; title:string; note?:string}) {
   const amount = p.bytes.toLocaleString('zh-CN')+' 字节'+(p.total==null?'':' / '+p.total.toLocaleString('zh-CN')+' 字节')
   return <div className="transfer-meter" title={amount}>
     <div><span>{bytes(p.bytes)} / {p.total==null?'大小未知':bytes(p.total)}</span>
       <span>{bytes(p.speed)}/s</span><b>{p.percent==null?'—':p.percent+'%'}</b></div>
     <progress aria-label={title} max={100} value={p.percent ?? undefined}/>
+    {note && <small>{note}</small>}
   </div>
+}
+
+function ByteCount({value}:{value:bigint}) {
+  return <span title={value.toLocaleString('zh-CN')+' 字节'}>{bytes(Number(value))}</span>
 }
 
 function Conflict({row,busy,resolve}:{row:Transfer; busy:boolean; resolve:(policy:TransferPolicy,all:boolean)=>void}) {
@@ -77,6 +81,7 @@ function Conflict({row,busy,resolve}:{row:Transfer; busy:boolean; resolve:(polic
 export function Transfers({api,state,close}:{api:Backend; state:State; close:()=>void}) {
   const [busy,wait] = useState(false)
   const [error,warn] = useState('')
+  const [downloadFailed,failDownload] = useState(false)
   const [query,search] = useState('')
   const [filter,select] = useState<TransferFilter>('all')
   const [direction,setDirection] = useState<DirectionFilter>('all')
@@ -84,9 +89,32 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
   const {rows,progress,conflict,refresh} = state
   const {counts,matches,hiddenConflicts} = useMemo(()=>transferList(rows,query,filter,direction),
     [rows,query,filter,direction])
-  useEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter,direction])
+  const summary = transferSummary(counts)
+  const totals = useMemo(()=>transferTotals(rows),[rows])
+  useEffect(()=>{
+    list.current?.scrollTo(0,0)
+    failDownload(false)
+  },[query,filter,direction])
   function resetFilters() {
     search(''); select('all'); setDirection('all')
+  }
+  function download() {
+    if (!matches.length) return
+    failDownload(false)
+    try {
+      const blob = new Blob(['\uFEFF',transferCsv(matches)],{type:'text/csv;charset=utf-8'})
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(blob)
+      try {
+        link.href = url
+        link.download = transferFileName(new Date())
+        document.body.append(link)
+        link.click()
+      } finally {
+        link.remove()
+        window.setTimeout(()=>URL.revokeObjectURL(url),1000)
+      }
+    } catch { failDownload(true) }
   }
   async function act(fn:()=>Promise<void>) {
     if (busy) return
@@ -95,11 +123,20 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
     finally { await refresh(); wait(false) }
   }
   return <Modal title="SFTP 传输队列" className="transfer-panel" close={close}>
-    <div className="transfer-total">
-      <div><strong>总进度 · 已完成 {counts.completed} / {rows.length}</strong><small>字节统计不含失败和已取消的任务</small></div>
-      {progress && <Meter value={progress} title="总进度"/>}
+    <div className="transfer-total" style={{flexWrap:'wrap'}}>
+      <div className="grow" style={{overflowWrap:'anywhere'}}>
+        <strong>全队列 · 已完成 {counts.completed} / {rows.length}</strong>
+        {progress && <small>
+          已传 <ByteCount value={totals.bytes}/>
+          {(!totals.unknown || totals.unknown<rows.length) &&
+            <> · {totals.unknown?'已知大小':'总大小'} <ByteCount value={totals.knownTotal}/></>}
+          {totals.unknown>0 && <> · {totals.unknown} 项大小未知</>}
+        </small>}
+      </div>
+      {progress && <Meter value={progress} title="总进度" note="进度不含失败和已取消项"/>}
     </div>
     {(error || state.error) && <div role="alert" className="warning">{error || state.error}</div>}
+    {downloadFailed && <div role="alert" className="warning">无法发起 CSV 下载，请检查浏览器下载设置。</div>}
     {conflict && <Conflict key={conflict.id} row={conflict} busy={busy} resolve={(policy,all)=>
       void act(()=>api.invoke('resolve_transfer',{id:conflict.id,policy,all}))}/>}
     <div className="snippet-tools">
@@ -112,10 +149,14 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
         {directionFilters.map(key=><button key={key} aria-pressed={direction===key}
           onClick={()=>setDirection(key)}>{directions[key]}</button>)}
       </div>
+      <button type="button" disabled={!matches.length} onClick={download}
+        title={matches.length?'按列表顺序导出当前筛选结果，含连接名和两端文件名':'没有可导出的传输任务'}>
+        <Icon name="download" size={14}/>导出 CSV
+      </button>
     </div>
     <div className="process-tools" role="group" aria-label="筛选传输状态">
       {phaseFilters.map(key=><button key={key} aria-pressed={filter===key}
-        onClick={()=>select(key)}>{phases[key]} {counts[key]}</button>)}
+        onClick={()=>select(key)}>{phases[key]} {summary[key].count}{key!=='all' && ` (${summary[key].percent}%)`}</button>)}
       <small role="status">显示 {matches.length} / 共 {counts.all} 项</small>
     </div>
     {(query || filter!=='all' || direction!=='all') && <div className="snippet-tools">
@@ -134,15 +175,17 @@ export function Transfers({api,state,close}:{api:Backend; state:State; close:()=
           <small title={r.serverName}>{directions[r.direction]} · <bdi>{r.serverName}</bdi></small>
         </div>
         <Meter value={r.progress} title={r.name+' 进度'}/>
-        <span className="transfer-phase">{r.conflict?'等待选择':phases[r.phase]}</span>
+        <span className="transfer-phase">{transferStatus(r)}</span>
         {r.cancellable && <button disabled={busy} aria-label={'取消 '+r.name}
           onClick={()=>void act(()=>api.invoke('cancel_transfer',{id:r.id}))}>取消</button>}
         {r.retryable && <button disabled={busy} aria-label={'重试 '+r.name}
           onClick={()=>void act(()=>api.invoke('retry_transfer',{id:r.id}))}>重试</button>}
         {r.reason && <small className="transfer-reason">{r.reason}{r.phase==='failed' && !r.retryable && ' · 原连接已断开，请重新选择文件'}</small>}
       </div>)}
-      {rows.length>0 && !matches.length && <div className="hint">没有匹配的传输任务</div>}
-      {!rows.length && <div className="hint">{progress?'暂无传输任务':'正在读取队列…'}</div>}
+      {!matches.length && <div className="hint" role="status">
+        {rows.length?'没有匹配的传输任务，无法导出 CSV。':progress?'暂无传输任务，无法导出 CSV。'
+          :state.error?'队列读取失败，无法导出 CSV。':'正在读取队列…'}
+      </div>}
     </div>
     <small>{api.preview ? '演示模式仅模拟文件。上传示例中的 retry.zip 首次传输会失败，可点击重试。'
       : '同一连接按顺序传输。上传中止可能留下 .part 文件，下载中止会清理临时文件。'}</small>
