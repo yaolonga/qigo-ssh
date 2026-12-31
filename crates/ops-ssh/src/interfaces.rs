@@ -1,12 +1,17 @@
 //! Read an iproute2 address dump on the existing desktop command connection.
 use crate::{contains_text_controls, Remote, Result};
 use serde::{de, Deserialize, Serialize};
-use std::{collections::HashSet, net::IpAddr};
+use std::{collections::HashSet, marker::PhantomData, net::IpAddr, num::NonZeroU32};
 
 const COLLECT: &str = "env LC_ALL=C ip -j address show";
 const MAX_OUTPUT: u64 = 512 * 1024;
 const MAX_INTERFACES: usize = 1024;
 const MAX_ADDRESSES: usize = 128;
+// Linux IFNAMSIZ, ALTIFNAMSIZ and IFALIASZ include the trailing NUL.
+const MAX_NAME_BYTES: usize = 15;
+const MAX_ALT_NAME_BYTES: usize = 127;
+const MAX_IFALIAS_BYTES: usize = 255;
+const MAX_METADATA_BYTES: usize = 256;
 const INVALID: &str = "网络接口数据格式异常或字段超限，请检查远端 iproute2 的 JSON 支持";
 
 #[derive(Debug, Serialize)]
@@ -23,7 +28,15 @@ pub struct NetworkInterface {
 impl Remote {
     pub fn list_interfaces(&self) -> Result<Vec<NetworkInterface>> {
         let (output, code) = self.run_with_reader(COLLECT, |channel| read_output(channel))?;
-        parse(&output, code)
+        NetworkInterface::parse_output(&output, code)
+    }
+}
+
+impl NetworkInterface {
+    /// Parse a complete local copy of `ip -j address show` and its exit status.
+    /// No command is run. Only a successful empty JSON array means no interfaces.
+    pub fn parse_output(output: &str, code: i32) -> Result<Vec<Self>> {
+        parse(output, code)
     }
 }
 
@@ -47,11 +60,47 @@ fn failure(code: i32) -> &'static str {
 struct Link {
     ifindex: u32,
     ifname: String,
-    flags: Vec<String>,
+    #[serde(default)]
+    altnames: Vec<String>,
+    // Free-form description, independent of the namespace used by altnames.
+    #[serde(default)]
+    ifalias: String,
+    // References may repeat or point outside the dump. They don't declare names.
+    #[serde(default, rename = "link", deserialize_with = "reference_name")]
+    _link: (),
+    #[serde(default, rename = "master", deserialize_with = "reference_name")]
+    _master: (),
+    #[serde(default, rename = "link_index")]
+    _link_index: u32,
+    #[serde(rename = "flags", deserialize_with = "admin_up")]
+    up: bool,
+    // Mode reference counts are independent of the administrative UP flag.
+    #[serde(default, rename = "promiscuity")]
+    _promiscuity: u32,
+    #[serde(default, rename = "allmulti")]
+    _allmulti: u32,
     operstate: String,
     link_type: String,
-    #[serde(default, deserialize_with = "link_address")]
+    #[serde(default, deserialize_with = "present")]
     address: Option<String>,
+    #[serde(default, rename = "mtu", deserialize_with = "present")]
+    _mtu: Option<NonZeroU32>,
+    // Reported bounds can be zero even though the current MTU cannot.
+    #[serde(default, rename = "min_mtu")]
+    _min_mtu: u32,
+    #[serde(default, rename = "max_mtu")]
+    _max_mtu: u32,
+    // Queue length and counts are independent optional unsigned attributes.
+    #[serde(default, rename = "txqlen")]
+    _txqlen: u32,
+    #[serde(default, rename = "num_rx_queues")]
+    _num_rx_queues: u32,
+    #[serde(default, rename = "num_tx_queues")]
+    _num_tx_queues: u32,
+    #[serde(default, rename = "stats")]
+    _stats: Statistics<u32>,
+    #[serde(default, rename = "stats64")]
+    _stats64: Statistics<u64>,
     addr_info: Vec<Address>,
     #[serde(flatten)]
     _extra: Metadata,
@@ -62,17 +111,77 @@ struct Address {
     family: String,
     local: String,
     prefixlen: u8,
+    #[serde(default)]
+    label: String,
+    #[serde(default, rename = "metric")]
+    _metric: u32,
+    // Optional lifetimes are unsigned seconds, including u32::MAX for forever.
+    // Validate the representation without computing expiry times.
+    #[serde(default, rename = "valid_life_time")]
+    _valid_life_time: u32,
+    #[serde(default, rename = "preferred_life_time")]
+    _preferred_life_time: u32,
     #[serde(flatten)]
     _extra: Metadata,
 }
 
-// An absent address is normal for some devices. An explicit null isn't.
-fn link_address<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+// An absent field is allowed. An explicit null isn't.
+fn present<'de, T: Deserialize<'de>, D: de::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+// iproute2 can include 32- or 64-bit link statistics. Validate each snapshot
+// independently: counters may wrap or reset, and never enter the display data.
+#[derive(Default, Deserialize)]
+struct Statistics<T: Default> {
+    #[serde(default, rename = "rx")]
+    _rx: Counters<T>,
+    #[serde(default, rename = "tx")]
+    _tx: Counters<T>,
+    #[serde(flatten)]
+    _extra: Metadata,
+}
+
+#[derive(Default)]
+struct Counters<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Counters<T> {
+    fn deserialize<D: de::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        d.deserialize_map(Self(PhantomData))
+    }
+}
+
+impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Counters<T> {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a map of unsigned link counters")
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self, M::Error> {
+        check_fields::<T, _>(map)?;
+        Ok(self)
+    }
 }
 
 // Validate and discard extra fields as they are decoded. Collecting them
 // into Value first would let a duplicate key hide an invalid earlier value.
+fn check_fields<'de, T: Deserialize<'de>, M: de::MapAccess<'de>>(
+    mut map: M,
+) -> std::result::Result<(), M::Error> {
+    let mut seen = HashSet::new();
+    while let Some(key) = map.next_key::<String>()? {
+        if !valid_text(&key, MAX_METADATA_BYTES) || !seen.insert(key) {
+            return Err(de::Error::custom(INVALID));
+        }
+        map.next_value::<T>()?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
 struct Metadata;
 
 impl<'de> Deserialize<'de> for Metadata {
@@ -88,12 +197,8 @@ impl<'de> de::Visitor<'de> for Metadata {
         f.write_str("iproute2 metadata")
     }
 
-    fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> std::result::Result<Self, M::Error> {
-        let mut seen = HashSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !valid_text(&key) || !seen.insert(key) { return Err(de::Error::custom(INVALID)); }
-            map.next_value::<Self>()?;
-        }
+    fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self, M::Error> {
+        check_fields::<Self, _>(map)?;
         Ok(self)
     }
 
@@ -103,7 +208,7 @@ impl<'de> de::Visitor<'de> for Metadata {
     }
 
     fn visit_str<E: de::Error>(self, s: &str) -> std::result::Result<Self, E> {
-        if !valid_text(s) { return Err(E::custom(INVALID)); }
+        if !valid_text(s, MAX_METADATA_BYTES) { return Err(E::custom(INVALID)); }
         Ok(self)
     }
 
@@ -114,26 +219,102 @@ impl<'de> de::Visitor<'de> for Metadata {
     fn visit_f64<E>(self, _: f64) -> std::result::Result<Self, E> { Ok(self) }
 }
 
-fn valid_text(s: &str) -> bool {
-    s.len() <= 256 && !contains_text_controls(s)
+fn is_noncharacter(c: char) -> bool {
+    // Unicode reserves this block and the last two code points of every plane.
+    matches!(c, '\u{fdd0}'..='\u{fdef}') || (c as u32 & 0xffff) >= 0xfffe
 }
 
-fn valid_flags(flags: &[String]) -> bool {
-    let mut seen = HashSet::new();
-    flags.len() <= 32 && flags.iter().all(|f| seen.insert(f) && matches!(f.as_str(),
+// Check decoded text so a JSON escape cannot hide an invisible character
+// between otherwise identical interface names or metadata keys.
+fn valid_text(s: &str, max_bytes: usize) -> bool {
+    s.len() <= max_bytes && !contains_text_controls(s) &&
+        !s.chars().any(|c| is_noncharacter(c) || matches!(c,
+            '\u{00ad}' | '\u{034f}' | '\u{17b4}'..='\u{17b5}' | // Khmer inherent vowels.
+            '\u{180e}' | '\u{200b}'..='\u{200d}' |
+            '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' |
+            '\u{feff}' | '\u{fff0}'..='\u{fffb}' |
+            '\u{13430}'..='\u{1343f}' | // Egyptian hieroglyph format controls.
+            '\u{1bca0}'..='\u{1bca3}' | // Shorthand format controls.
+            '\u{1d173}'..='\u{1d17a}' | // Musical formatting controls.
+            // Tags and reserved default-ignorables, excluding variation selectors.
+            '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}'))
+}
+
+fn valid_name(name: &str, max_bytes: usize) -> bool {
+    valid_text(name, max_bytes) && !matches!(name, "." | "..") &&
+        !name.contains(['/', ':']) && !name.contains(char::is_whitespace) &&
+        // Hangul fillers, blank Braille and selectors need other name content.
+        name.chars().any(|c| !matches!(c,
+            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' |
+            '\u{180b}'..='\u{180d}' | '\u{180f}' |
+            '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
+}
+
+fn reference_name<'de, D: de::Deserializer<'de>>(d: D) -> std::result::Result<(), D::Error> {
+    let name = String::deserialize(d)?;
+    if !valid_name(&name, MAX_NAME_BYTES) {
+        return Err(de::Error::custom(INVALID));
+    }
+    Ok(())
+}
+
+// Primary and alternative names share one Linux network namespace. Borrow
+// the decoded strings for this check before moving the primary names to IPC.
+fn validate_identities(links: &[Link]) -> Result<()> {
+    let mut indexes = HashSet::new();
+    let mut names = HashSet::new();
+    for link in links {
+        if link.ifindex == 0 || !indexes.insert(link.ifindex) ||
+            !valid_name(&link.ifname, MAX_NAME_BYTES) || !names.insert(&link.ifname) {
+            return Err(INVALID.into());
+        }
+        for name in &link.altnames {
+            if !valid_name(name, MAX_ALT_NAME_BYTES) || !names.insert(name) {
+                return Err(INVALID.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn known_flag(flag: &str) -> bool {
+    matches!(flag,
         "LOOPBACK" | "BROADCAST" | "POINTOPOINT" | "MULTICAST" | "NOARP" | "ALLMULTI" |
         "PROMISC" | "MASTER" | "SLAVE" | "DEBUG" | "DYNAMIC" | "AUTOMEDIA" | "PORTSEL" |
-        "NOTRAILERS" | "UP" | "LOWER_UP" | "DORMANT" | "ECHO" | "NO-CARRIER" | "RUNNING"))
+        "NOTRAILERS" | "UP" | "LOWER_UP" | "DORMANT" | "ECHO" | "NO-CARRIER" | "RUNNING")
+}
+
+// Reject oversized or duplicate flag lists as we read them. A compact dump
+// can contain a large number of tiny strings within the byte limit.
+fn admin_up<'de, D: de::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    struct Flags;
+    impl<'de> de::Visitor<'de> for Flags {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an array of interface flags")
+        }
+
+        fn visit_seq<S: de::SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<bool, S::Error> {
+            let mut seen = HashSet::new();
+            while let Some(flag) = seq.next_element::<String>()? {
+                if seen.len() >= 32 || !known_flag(&flag) || !seen.insert(flag) {
+                    return Err(de::Error::custom(INVALID));
+                }
+            }
+            Ok(seen.contains("UP"))
+        }
+    }
+    d.deserialize_seq(Flags)
 }
 
 fn mac_address(kind: &str, address: Option<String>) -> Result<Option<String>> {
     let Some(value) = address else { return Ok(None); };
-    // A tunnel's link-layer address can itself be an IP, not a MAC.
-    if kind != "ether" && kind != "loopback" && value.parse::<IpAddr>().is_ok() {
-        return Ok(None);
-    }
+    // Check fixed-width link types before accepting a tunnel's IP address.
     let octets = match kind {
         "infiniband" => 20,
+        "ether" | "loopback" => 6,
+        _ if value.parse::<IpAddr>().is_ok() => return Ok(None),
         _ => 6,
     };
     if value.len() != octets * 3 - 1 || !value.split(':').all(|part|
@@ -144,11 +325,9 @@ fn mac_address(kind: &str, address: Option<String>) -> Result<Option<String>> {
 }
 
 fn interface(link: Link) -> Result<NetworkInterface> {
-    if link.ifname.is_empty() || link.ifname.len() > 15 || matches!(link.ifname.as_str(), "." | "..") ||
-        link.ifname.contains(['/', ':']) || link.ifname.contains(char::is_whitespace) ||
-        contains_text_controls(&link.ifname) || !valid_flags(&link.flags) ||
-        !matches!(link.operstate.as_str(), "UP" | "DOWN" | "UNKNOWN" | "NOTPRESENT" |
-            "LOWERLAYERDOWN" | "TESTING" | "DORMANT") ||
+    if !matches!(link.operstate.as_str(), "UP" | "DOWN" | "UNKNOWN" | "NOTPRESENT" |
+        "LOWERLAYERDOWN" | "TESTING" | "DORMANT") ||
+        !valid_text(&link.ifalias, MAX_IFALIAS_BYTES) ||
         link.link_type.is_empty() || link.link_type.len() > 32 ||
         !link.link_type.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) {
         return Err(INVALID.into());
@@ -160,14 +339,18 @@ fn interface(link: Link) -> Result<NetworkInterface> {
     // enabled with operstate UNKNOWN, or a cable may be unplugged.
     let mut row = NetworkInterface {
         name: link.ifname,
-        up: link.flags.iter().any(|f| f == "UP"),
+        up: link.up,
         oper_state: link.operstate,
         mac: mac_address(&link.link_type, link.address)?,
         ipv4: Vec::new(),
         ipv6: Vec::new(),
     };
     for addr in link.addr_info {
-        if addr.local.len() > 45 { return Err(INVALID.into()); }
+        // IFA_LABEL shares IFNAMSIZ with the link name, but can repeat and
+        // include an alias suffix such as ":1".
+        if addr.local.len() > 45 || !valid_text(&addr.label, MAX_NAME_BYTES) {
+            return Err(INVALID.into());
+        }
         let target = match (addr.family.as_str(), addr.local.parse::<IpAddr>()) {
             ("inet", Ok(IpAddr::V4(_))) if addr.prefixlen <= 32 => &mut row.ipv4,
             ("inet6", Ok(IpAddr::V6(_))) if addr.prefixlen <= 128 => &mut row.ipv6,
@@ -184,16 +367,8 @@ fn parse(output: &str, code: i32) -> Result<Vec<NetworkInterface>> {
     if output.split('\n').any(contains_text_controls) { return Err(INVALID.into()); }
     let links: Vec<Link> = serde_json::from_str(output).map_err(|_| INVALID)?;
     if links.len() > MAX_INTERFACES { return Err("网络接口列表超过 1024 项限制".into()); }
-    let mut indexes = HashSet::new();
-    let mut names = HashSet::new();
-    let mut rows = Vec::with_capacity(links.len());
-    for link in links {
-        if link.ifindex == 0 || !indexes.insert(link.ifindex) || !names.insert(link.ifname.clone()) {
-            return Err(INVALID.into());
-        }
-        rows.push(interface(link)?);
-    }
-    Ok(rows)
+    validate_identities(&links)?;
+    links.into_iter().map(interface).collect()
 }
 
 #[cfg(test)]
@@ -372,6 +547,59 @@ mod tests {
         let large = exact + "\n";
         assert!(read_output(large.as_bytes()).unwrap_err().contains("512 KiB"));
         assert!(parse(&large, 0).unwrap_err().contains("512 KiB"));
+    }
+
+    #[test]
+    fn malformed_utf8_after_a_closed_array_is_not_an_empty_snapshot() {
+        use std::io::Read;
+
+        // Stray continuation, overlong NUL, surrogate, and above U+10FFFF.
+        let tails: [&[u8]; 4] = [b"\x80", b"\xc0\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80"];
+        let mut prefix = b"[]".to_vec();
+        prefix.resize(MAX_OUTPUT as usize, b' ');
+        for tail in tails {
+            let split = prefix.len() - tail.len();
+            let exact = &prefix[..split];
+            assert_eq!(read_output(exact.chain(tail)).unwrap_err(), INVALID);
+            let over = &prefix[..split + 1];
+            assert!(read_output(over.chain(tail)).unwrap_err().contains("512 KiB"));
+        }
+    }
+
+    #[test]
+    fn incomplete_utf8_in_a_late_name_fails_at_the_byte_reader() {
+        // parse_output takes &str, so only the reader can see these cuts.
+        let data = json!([link(1), link(2)]).to_string();
+        for ch in ['é', '网', '𠀀'] {
+            let output = data.replace("demo2", &format!("net{ch}"));
+            let start = output.find(ch).unwrap();
+            let bytes = output.as_bytes();
+            for offset in 1..ch.len_utf8() {
+                assert_eq!(read_output(&bytes[..start + offset]).unwrap_err(), INVALID);
+            }
+            assert_eq!(read_output(bytes).unwrap(), output);
+        }
+    }
+
+    #[test]
+    fn read_failure_is_not_eof_even_after_a_complete_array() {
+        use std::io::{self, Read};
+
+        struct FailedRead(io::ErrorKind);
+        impl Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(self.0, "fixture-only diagnostic"))
+            }
+        }
+
+        let complete = json!([link(1)]).to_string();
+        for prefix in ["", "[", "[]\n", &complete] {
+            for kind in [io::ErrorKind::TimedOut, io::ErrorKind::UnexpectedEof] {
+                let error = read_output(prefix.as_bytes().chain(FailedRead(kind))).unwrap_err();
+                assert!(!error.contains("fixture-only"));
+                assert_eq!(error.contains("超时"), kind == io::ErrorKind::TimedOut);
+            }
+        }
     }
 
     #[test]

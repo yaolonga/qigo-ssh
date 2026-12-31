@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     io::{self, ErrorKind},
-    net::{Shutdown, SocketAddr, TcpStream},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream},
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     thread::{self, JoinHandle},
 };
@@ -154,8 +154,41 @@ impl Forwards {
         Ok(())
     }
 
+    // The store checks all saved rules, including stopped ones. An external
+    // file replacement can leave an active listener absent from that list.
+    fn check_endpoints(&self, rule: &ForwardRule) -> Result<()> {
+        let local = rule.local_addr()?;
+        if rule.kind == ForwardKind::Remote {
+            let listener = rule.remote_listener()?;
+            for job in self.jobs.values() {
+                let other = &job.rule;
+                if other.kind == ForwardKind::Remote && other.profile_id == rule.profile_id &&
+                    other.remote_listener()? == listener && job.active() {
+                    return Err("此连接的服务器监听端口已被其他远程转发规则使用".into());
+                }
+            }
+            return Ok(());
+        }
+
+        if let Some((host, _)) = rule.destination()? {
+            // The shared hostname grammar also accepts numeric labels. Avoid
+            // ambiguous dotted shorthand and octal interpretations at the last hop.
+            if host.contains('.') && host.bytes().all(|b| b.is_ascii_digit() || b == b'.') &&
+                host.parse::<Ipv4Addr>().is_err() {
+                return Err("请填写有效的目标 IPv4 地址".into());
+            }
+        }
+        for job in self.jobs.values() {
+            if job.rule.kind != ForwardKind::Remote && job.rule.local_addr()? == local && job.active() {
+                return Err("本地监听地址和端口已被其他转发规则使用".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn save(&mut self, db: &Store, rule: ForwardRule) -> Result<ForwardRule> {
         self.editable(&rule.id)?;
+        self.check_endpoints(&rule)?;
         let saved = db.save_forward(rule)?;
         self.jobs.remove(&saved.id);
         Ok(saved)
@@ -187,6 +220,7 @@ impl Forwards {
         if &saved != rule || !route.matches_profiles(&profiles) {
             return Err("转发规则或连接路径已变更，请刷新后重试".into());
         }
+        self.check_endpoints(&saved)?;
         route.require_pins()?;
         let ids = profiles.into_iter().map(|p| p.id).collect();
         let audit = Some((db.audit(), Target::from(route.target())));
@@ -277,3 +311,75 @@ impl Forwards {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+    use ForwardKind::{Dynamic, Local, Remote};
+
+    fn draft(kind: ForwardKind) -> ForwardRule {
+        ForwardRule {
+            id: String::new(), name: "活动规则".into(), profile_id: "a".into(), kind,
+            local_host: "localhost".into(), local_port: 8080,
+            remote_port: (kind == Remote).then_some(8080),
+            target_host: (kind == Local).then(|| "service.invalid".into()),
+            target_port: (kind == Local).then_some(80),
+        }
+    }
+
+    #[test]
+    fn live_listeners_survive_replacement_of_the_saved_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store(dir.path().into());
+        let profiles = serde_json::json!([
+            {"id":"a","name":"甲","host":"a.invalid","port":22,"auth":"password","username":"demo"},
+            {"id":"b","name":"乙","host":"b.invalid","port":22,"auth":"password","username":"demo"}
+        ]);
+        std::fs::write(db.file(), profiles.to_string()).unwrap();
+        for (kind, replacement_kind) in [(Local, Dynamic), (Dynamic, Local), (Remote, Remote)] {
+            let active = db.save_forward(draft(kind)).unwrap();
+            let mut runtime = Forwards::default();
+            // A snapshot only, without a worker, socket or SSH session.
+            let state = Arc::new(Mutex::new(ForwardState::Starting));
+            runtime.jobs.insert(active.id.clone(), Job {
+                rule: active.clone(), profile_ids: vec![active.profile_id.clone()],
+                state: state.clone(), cancel: Arc::default(), worker: None,
+            });
+            db.delete_forward(&active.id).unwrap();
+            let mut candidate = draft(replacement_kind);
+            let (independent, conflict) = if kind == Remote {
+                candidate.local_port = 9090; // Same server port, different local target.
+                (ForwardRule { profile_id: "b".into(), ..draft(Remote) }, "服务器监听端口")
+            } else {
+                candidate.profile_id = "b".into();
+                candidate.local_host = "127.0.0.1".into();
+                (ForwardRule { local_host: "::1".into(), ..draft(replacement_kind) }, "本地监听地址")
+            };
+            let opposite = if kind == Remote { Local } else { Remote };
+            for allowed in [independent, draft(opposite)] {
+                let saved = runtime.save(&db, allowed).unwrap();
+                runtime.delete(&db, &saved.id).unwrap();
+            }
+            assert!(runtime.save(&db, candidate.clone()).unwrap_err().contains(conflict));
+            assert!(db.list_forwards().unwrap().is_empty());
+
+            // A replacement file may already contain a different ID for this endpoint.
+            let replacement = db.save_forward(candidate).unwrap();
+            *state.lock().unwrap() = ForwardState::Running {
+                listen_addr: "127.0.0.1:8080".parse().unwrap(), active_connections: 0, last_error: None,
+            };
+            let path = db.route(&replacement.profile_id).unwrap().profiles().to_vec();
+            let err = runtime.start(&db, replacement.clone(), path, HashMap::new()).unwrap_err();
+            assert!(err.contains(conflict), "{err}");
+            assert_eq!(runtime.statuses().len(), 1);
+            for inactive in [
+                ForwardState::Stopped { message: Some("已停止".into()) },
+                ForwardState::Error { message: "已退出".into() },
+            ] {
+                *state.lock().unwrap() = inactive;
+                runtime.save(&db, replacement.clone()).unwrap();
+            }
+            runtime.delete(&db, &replacement.id).unwrap();
+        }
+    }
+}

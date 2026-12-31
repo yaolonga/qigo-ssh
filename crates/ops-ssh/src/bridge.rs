@@ -7,8 +7,13 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     sync::{atomic::{AtomicBool, Ordering}, Arc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
+
+const RETRY_DELAY: Duration = Duration::from_millis(4);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const BUFFER_SIZE: usize = 16 * 1024;
 
 #[cfg(unix)]
 fn socket_pair() -> io::Result<(std::os::unix::net::UnixStream, std::os::unix::net::UnixStream)> {
@@ -41,10 +46,25 @@ impl Drop for Bridges {
     }
 }
 
+pub(super) fn open_channel<C>(
+    dest: &Profile,
+    open: impl FnOnce(&str, u16) -> std::result::Result<C, ssh2::Error>,
+) -> Result<C> {
+    // Bound work before the shared text validator scans leading/trailing whitespace.
+    // Never trim or truncate a destination, or forward diagnostics from either layer.
+    const MAX_HOST_BYTES: usize = 253;
+    if dest.host.len() > MAX_HOST_BYTES ||
+        ops_core::validate_host_port(&dest.host, dest.port).is_err()
+    {
+        return Err("请填写主机名或 IP 地址和有效端口 (1–65535)".into());
+    }
+    open(&dest.host, dest.port)
+        .map_err(|_| "无法打开 direct-tcpip 通道，请检查跳板机转发权限和下一跳地址".into())
+}
+
 impl Bridges {
     pub fn attach(&self, parent: Session, next: &mut Session, dest: &Profile) -> Result<()> {
-        let mut channel = parent.channel_direct_tcpip(&dest.host, dest.port, None)
-            .map_err(|_| "无法打开 direct-tcpip 通道，请检查跳板机转发权限和下一跳地址")?;
+        let mut channel = open_channel(dest, |host, port| parent.channel_direct_tcpip(host, port, None))?;
         let (socket, mut peer) = socket_pair().map_err(|_| "无法创建本地转发通道")?;
         peer.set_nonblocking(true).map_err(|_| "无法设置本地转发通道")?;
         parent.set_blocking(false);
@@ -63,45 +83,115 @@ impl Bridges {
 }
 
 pub(super) struct Pending {
-    bytes: [u8; 16 * 1024],
+    // Wipe any unsent suffix on drop, including cancellation and fatal errors.
+    bytes: Zeroizing<[u8; BUFFER_SIZE]>,
     start: usize,
     end: usize,
 }
 
 impl Pending {
-    pub(super) fn new() -> Self { Self { bytes: [0; 16 * 1024], start: 0, end: 0 } }
+    pub(super) fn new() -> Self {
+        Self { bytes: Zeroizing::new([0; BUFFER_SIZE]), start: 0, end: 0 }
+    }
+
+    // Port forwarding uses UnexpectedEof to drive its own half-close handling.
+    pub(super) fn step(&mut self, from: &mut impl Read, to: &mut impl Write) -> io::Result<bool> {
+        self.transfer(from, to, || false)?.ok_or_else(|| ErrorKind::UnexpectedEof.into())
+    }
+
+    fn read_block(&mut self, from: &mut impl Read) -> io::Result<usize> {
+        let count = match from.read(&mut self.bytes[..]) {
+            Ok(n) if n <= BUFFER_SIZE => Ok(n),
+            Ok(_) => Err(ErrorKind::InvalidData),
+            Err(e) => Err(e.kind()),
+        };
+        // A reader can touch bytes beyond its reported prefix, even on EAGAIN.
+        // Errors have no valid prefix. Avoid rewriting 16 KiB on every idle poll.
+        static ZEROES: [u8; BUFFER_SIZE] = [0; BUFFER_SIZE];
+        let scratch = &mut self.bytes[count.unwrap_or(0)..];
+        if scratch != &ZEROES[..scratch.len()] {
+            scratch.fill(0);
+        }
+        count.map_err(Into::into)
+    }
+
+    // Only a clean zero read returns None. An explicit UnexpectedEof from
+    // either adapter is a failure and must not trigger further I/O.
+    fn transfer(
+        &mut self,
+        from: &mut impl Read,
+        to: &mut impl Write,
+        stopped: impl FnOnce() -> bool,
+    ) -> io::Result<Option<bool>> {
+        // Peer errors can contain arbitrary text. Only the kind is used for control flow.
+        // Check counts before changing offsets, even for a misbehaving Read or Write.
+        if self.start == self.end {
+            let n = self.read_block(from)?;
+            if n == 0 { return Ok(None); }
+            // The owner may have dropped during read. Do not start a new write
+            // or signal a clean EOF that would drain the opposite direction.
+            if stopped() { return Ok(Some(false)); }
+            self.start = 0;
+            self.end = n;
+        }
+        self.write_pending(to).map(Some)
+    }
 
     // Keep the exact remaining slice across short writes and libssh2 EAGAIN.
-    pub(super) fn step(&mut self, from: &mut impl Read, to: &mut impl Write) -> io::Result<bool> {
-        if self.start == self.end {
-            self.end = from.read(&mut self.bytes)?;
-            self.start = 0;
-            if self.end == 0 { return Err(ErrorKind::UnexpectedEof.into()); }
-        }
-        let n = to.write(&self.bytes[self.start..self.end])?;
+    fn write_pending(&mut self, to: &mut impl Write) -> io::Result<bool> {
+        let remaining = &mut self.bytes[self.start..self.end];
+        let n = to.write(remaining).map_err(|e| e.kind())?;
+        if n > remaining.len() { return Err(ErrorKind::InvalidData.into()); }
+        // A later Read can inspect the buffer. Erase only acknowledged bytes,
+        // keeping the exact suffix for retries without clearing idle buffers.
+        remaining[..n].fill(0);
         self.start += n;
         // libssh2 can report zero when waiting for a channel window adjustment.
         Ok(n > 0)
+    }
+
+    // The opposite reader reached EOF. Finish only bytes already accepted,
+    // without allowing an unwritable peer to hold the worker indefinitely.
+    fn finish(&mut self, to: &mut impl Write, stop: &AtomicBool) -> io::Result<()> {
+        let started = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            if self.start == self.end { return Err(ErrorKind::UnexpectedEof.into()); }
+            if started.elapsed() >= DRAIN_TIMEOUT { return Err(ErrorKind::TimedOut.into()); }
+            if !progress(self.write_pending(to))? && !stop.load(Ordering::Relaxed) {
+                thread::sleep(RETRY_DELAY);
+            }
+        }
+        Ok(())
     }
 }
 
 pub(super) fn progress(result: io::Result<bool>) -> io::Result<bool> {
     match result {
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Ok(false),
-        other => other,
+        // Forwarding also passes channel control errors (send_eof) here directly.
+        Err(e) => Err(e.kind().into()),
+        ok => ok,
     }
 }
 
-fn relay(
+pub(super) fn relay(
     socket: &mut (impl Read + Write),
     channel: &mut (impl Read + Write),
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let (mut outbound, mut inbound) = (Pending::new(), Pending::new());
-    while !stop.load(Ordering::Relaxed) {
-        let sent = progress(outbound.step(socket, channel))?;
-        let received = progress(inbound.step(channel, socket))?;
-        if !sent && !received { thread::sleep(Duration::from_millis(4)); }
+    let stopped = || stop.load(Ordering::Relaxed);
+    while !stopped() {
+        let Some(sent) = outbound.transfer(socket, channel, stopped).transpose() else {
+            return inbound.finish(socket, stop);
+        };
+        let sent = progress(sent)?;
+        if stopped() { break; }
+        let Some(received) = inbound.transfer(channel, socket, stopped).transpose() else {
+            return outbound.finish(channel, stop);
+        };
+        let received = progress(received)?;
+        if !sent && !received && !stopped() { thread::sleep(RETRY_DELAY); }
     }
     Ok(())
 }

@@ -24,6 +24,7 @@ pub struct Status {
 }
 
 const INVALID: &str = "无法解析主机状态。需要 Linux /proc、awk 和 df -Pk";
+const ROWS: usize = 7;
 // Even a cpu row with ten 20-digit counters fits with room for padding.
 const MAX_LINE: usize = 256;
 const MAX_LOAD: f64 = 1_000_000.0;
@@ -89,11 +90,16 @@ fn cpu_percent(samples: &[Ticks]) -> Result<f64> {
 /// SSH merges stderr, so even a warning or a blank row invalidates the batch.
 pub fn parse(text: &str) -> Result<Status> {
     // Two cpu readings and five singletons, each terminated by LF.
-    if text.len() > 7 * (MAX_LINE + 1) { return Err(INVALID.into()); }
+    if text.len() > ROWS * (MAX_LINE + 1) { return Err(INVALID.into()); }
     let data = text.strip_suffix('\n').ok_or(INVALID)?;
+    // Check the batch shape before interpreting any row. This keeps a partial
+    // or overlong response from being mistaken for a complete snapshot when a
+    // future row kind is added below.
+    let lines: Vec<_> = data.split('\n').collect();
+    if lines.len() != ROWS { return Err(INVALID.into()); }
     let (mut total, mut available, mut disk, mut load, mut up) = (None, None, None, None, None);
     let mut samples = Vec::with_capacity(2);
-    for line in data.split('\n') {
+    for line in lines {
         // Check before splitting so CR, tabs and other controls cannot become padding.
         if line.len() > MAX_LINE || !line.bytes().all(|b| matches!(b, b' '..=b'~')) {
             return Err(INVALID.into());

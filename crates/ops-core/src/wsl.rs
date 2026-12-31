@@ -1,4 +1,4 @@
-//! Text formats for local WSL. Decoding and process management belong to the caller.
+//! Pure parsers for local WSL output. Process management belongs to the caller.
 use crate::Result;
 use std::collections::HashSet;
 
@@ -43,34 +43,94 @@ fn field(value: &str, max: usize) -> bool {
             '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
 
+const MAX_DISTRO_LIST_BYTES: usize = 512 * 1024;
+// Room for 128 three-byte Han characters, 128 state bytes and column padding.
+const MAX_DISTRO_LINE_BYTES: usize = 1024;
+
+/// Parse raw distribution list output, never Docker output. A BOM-less
+/// UTF-16LE table contains NUL bytes in its ASCII separators and versions.
+pub fn parse_distros_bytes(bytes: &[u8]) -> Result<Vec<Distro>> {
+    const ERROR: &str = "无法解码 WSL 发行版列表";
+    if bytes.len() > MAX_DISTRO_LIST_BYTES || bytes.starts_with(b"\xfe\xff") {
+        return Err(ERROR.into());
+    }
+    let utf16le = bytes.starts_with(b"\xff\xfe")
+        || (!bytes.starts_with(b"\xef\xbb\xbf") && bytes.contains(&0));
+    if !utf16le {
+        return parse_distros(std::str::from_utf8(bytes).map_err(|_| ERROR)?);
+    }
+
+    let pairs = bytes.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err(ERROR.into());
+    }
+    let units = pairs.map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+    let text = char::decode_utf16(units)
+        .collect::<std::result::Result<String, _>>()
+        .map_err(|_| ERROR)?;
+    // Only final UTF-16 terminators are padding. Never splice a name or state.
+    parse_distros(text.trim_end_matches('\0'))
+}
+
+fn invalid_distro_char(c: char) -> bool {
+    match c {
+        ' ' | '\t' => false,
+        '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' => true,
+        _ => c.is_control() || c.is_whitespace(),
+    }
+}
+
+fn distro_header(line: &str) -> bool {
+    line.split_ascii_whitespace().eq(["NAME", "STATE", "VERSION"])
+        || line.split_ascii_whitespace().eq(["名称", "状态", "版本"])
+        || line.split_ascii_whitespace().eq(["名稱", "狀態", "版本"])
+}
+
+fn name_and_state(columns: &str) -> Option<(&str, &str)> {
+    // A tab or padding separates columns that may themselves contain single spaces.
+    // Trimming first would hide the empty state in "Dev Box\t\t2".
+    let boundary = columns.find("  ").into_iter().chain(columns.find('\t')).min();
+    if let Some(i) = boundary {
+        let (name, state) = columns.split_at(i);
+        return Some((name.trim_end(), state.trim()));
+    }
+    // With no padding, "Beta Not Running" could select "Beta Not" and trigger
+    // an automatic Docker query. Only two single words are unambiguous.
+    let (name, state) = columns.split_once(' ')?;
+    (!state.contains(' ')).then_some((name, state))
+}
+
+/// Parse decoded `wsl.exe --list --verbose` output. Keep the original state
+/// for the caller's full-field comparison, including unknown localizations.
 pub fn parse_distros(text: &str) -> Result<Vec<Distro>> {
     const ERROR: &str = "无法解析 WSL 发行版列表，请检查 WSL 版本及发行版名称";
+    if text.len() > MAX_DISTRO_LIST_BYTES {
+        return Err(ERROR.into());
+    }
     let mut rows = Vec::new();
     let mut names = HashSet::new();
     let mut default_seen = false;
-    for (i, line) in text.trim_start_matches('\u{feff}').lines().map(str::trim)
-        .filter(|s| !s.is_empty()).enumerate()
-    {
-        if i == 0 && (line.split_whitespace().eq(["NAME", "STATE", "VERSION"])
-            || line.split_whitespace().eq(["名称", "状态", "版本"])
-            || line.split_whitespace().eq(["名稱", "狀態", "版本"])) {
-            continue;
+    let mut first = true;
+    for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
+        // Check even blank lines and headers before trimming can hide controls.
+        if line.len() > MAX_DISTRO_LINE_BYTES || line.chars().any(invalid_distro_char) {
+            return Err(ERROR.into());
+        }
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        if first {
+            first = false;
+            if distro_header(line) { continue; }
         }
         let is_default = line.starts_with('*');
         let line = line.strip_prefix('*').unwrap_or(line).trim_start();
-        let (columns, version) = line.rsplit_once(char::is_whitespace).ok_or(ERROR)?;
+        let (columns, version) = line.rsplit_once([' ', '\t']).ok_or(ERROR)?;
         let version = match version {
             "1" => 1,
             "2" => 2,
             _ => return Err(ERROR.into()),
         };
-        // WSL pads the name column. Keep single spaces inside a distro name
-        // or a localized state. Also accept unpadded single-word columns.
-        let columns = columns.trim_end();
-        let split = columns.find("  ").into_iter().chain(columns.find('\t')).min()
-            .or_else(|| columns.rfind(' ')).ok_or(ERROR)?;
-        let (name, state) = columns.split_at(split);
-        let state = state.trim_start();
+        let (name, state) = name_and_state(columns).ok_or(ERROR)?;
         // Another padded boundary could be part of the name. Don't silently
         // shorten the target and run Docker in a different distribution.
         if !valid_distro(name) || !field(state, 128) || state.contains("  ")

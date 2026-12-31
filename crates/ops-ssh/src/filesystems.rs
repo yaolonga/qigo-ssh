@@ -28,7 +28,16 @@ pub struct Filesystem {
 impl Remote {
     pub fn list_filesystems(&self) -> Result<Vec<Filesystem>> {
         let (output, code) = self.run_with_reader(COLLECT, |channel| read_output(channel))?;
-        parse(&output, code)
+        Filesystem::parse_output(&output, code)
+    }
+}
+
+impl Filesystem {
+    /// Parse the complete UTF-8 reply to the desktop `df -P -k` query,
+    /// including the final `HARBOR_DISKS_END\n` line. No command is run.
+    /// Failure invalidates the entire snapshot and never echoes remote text.
+    pub fn parse_output(output: &str, code: i32) -> Result<Vec<Self>> {
+        parse(output, code)
     }
 }
 
@@ -52,6 +61,39 @@ fn fields(line: &str) -> Option<impl Iterator<Item = &str>> {
         return None;
     }
     Some(line.split(' ').filter(|field| !field.is_empty()))
+}
+
+// Hangul fillers, blank Braille and variation selectors may accompany text
+// but cannot form a component by themselves. Leave '/' and repeated slashes intact.
+fn blank_component(part: &str) -> bool {
+    !part.is_empty() && part.chars().all(|c| matches!(c,
+        '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' |
+        '\u{180b}'..='\u{180d}' | '\u{180f}' |
+        '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
+}
+
+// UTF-8 permits the 32 noncharacters here and the last two scalars of each plane.
+fn is_noncharacter(c: char) -> bool {
+    matches!(c, '\u{fdd0}'..='\u{fdef}') || (c as u32 & 0xffff) >= 0xfffe
+}
+
+// Reject noncharacters and hidden formats instead of stripping bytes:
+// otherwise distinct mount keys can appear identical in the disk list.
+fn valid_name(name: &str) -> bool {
+    name.len() <= MAX_NAME && !name.chars().any(|c| {
+        c.is_whitespace() || is_noncharacter(c) || matches!(c,
+            '\u{00ad}' | '\u{034f}' |
+            '\u{17b4}'..='\u{17b5}' | // Khmer inherent vowels.
+            '\u{180e}' | '\u{200b}'..='\u{200d}' |
+            '\u{2060}'..='\u{2065}' | // Word joiner, invisible operators and reserved U+2065.
+            '\u{206a}'..='\u{206f}' | // Deprecated directional formatting controls.
+            '\u{feff}' | '\u{fff0}'..='\u{fffb}' | // BOM, reserved and interlinear annotations.
+            '\u{13430}'..='\u{1343f}' | // Egyptian hieroglyph format controls.
+            '\u{1bca0}'..='\u{1bca3}' | // Shorthand format controls.
+            '\u{1d173}'..='\u{1d17a}' | // Musical formatting controls.
+            // Tags and reserved default-ignorables, leaving U+E0100..U+E01EF for blank_component.
+            '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
+    }) && !name.split('/').any(blank_component)
 }
 
 fn decimal(field: &str, digits: usize) -> Option<u64> {
@@ -84,8 +126,7 @@ fn parse_row(line: &str) -> Option<Filesystem> {
     let available_kib = decimal(columns.next()?, 16)?;
     let percent = decimal(columns.next()?.strip_suffix('%')?, 3)?;
     let mount = columns.next()?;
-    if columns.next().is_some() || !mount.starts_with('/') ||
-        [source, mount].iter().any(|s| s.len() > MAX_NAME || s.contains(char::is_whitespace)) ||
+    if columns.next().is_some() || !mount.starts_with('/') || !valid_name(source) || !valid_name(mount) ||
         !valid_capacity(total_kib, used_kib, available_kib, percent) {
         return None;
     }
@@ -167,6 +208,78 @@ mod tests {
                     "a\u{3000}b 10 1 9 10% /mnt", "a 10 1 9 10% relative", "a 10 1 9 10%",
                     "a 10 1 10% /mnt", "a 10 1 9 10% /", "", "df: warning", "   "] {
             assert!(reply(&format!("{ROOT}{bad}\n")).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_a_mount_cut_inside_a_multibyte_character_before_parsing() {
+        let reply = format!("{HEAD}{ROOT}disk 1 0 1 0% /数据/📦");
+        for missing in 1..'📦'.len_utf8() {
+            let truncated = &reply.as_bytes()[..reply.len() - missing];
+            assert_eq!(read_output(truncated).unwrap_err(), INVALID);
+        }
+    }
+
+    #[test]
+    fn byte_limit_precedes_utf8_decoding_even_when_the_extra_byte_finishes_a_scalar() {
+        let limit = MAX_OUTPUT as usize;
+        let mut bytes = vec![b'x'; limit - 3];
+        bytes.extend_from_slice("📦".as_bytes());
+        assert_eq!(read_output(&bytes[..limit]).unwrap_err(), INVALID);
+        assert!(read_output(&bytes[..]).unwrap_err().contains("512 KiB"));
+        bytes[limit] = 0xff;
+        assert!(read_output(&bytes[..]).unwrap_err().contains("512 KiB"));
+    }
+
+    #[test]
+    fn interrupted_read_at_the_limit_still_checks_for_trailing_bytes() {
+        use std::io::{self, ErrorKind, Read};
+        struct InterruptedOnce(bool);
+        impl Read for InterruptedOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.0) { return Err(ErrorKind::Interrupted.into()); }
+                Ok(0)
+            }
+        }
+
+        let full = "x".repeat(MAX_OUTPUT as usize - END.len()) + END;
+        let interrupted = || full.as_bytes().chain(InterruptedOnce(true));
+        assert_eq!(read_output(interrupted()).unwrap(), full);
+        assert!(read_output(interrupted().chain(&b"\0"[..])).unwrap_err().contains("512 KiB"));
+    }
+
+    #[test]
+    fn split_reads_preserve_valid_utf8_and_reject_malformed_interior_bytes() {
+        use std::io::Read;
+        let prefix = format!("{HEAD}{ROOT}disk 1 0 1 0% /");
+        let full = format!("{prefix}📦\n{END}");
+        for offset in 1..'📦'.len_utf8() {
+            let (left, right) = full.as_bytes().split_at(prefix.len() + offset);
+            assert_eq!(read_output(left.chain(right)).unwrap(), full);
+        }
+        // Overlong slash, surrogate and a value above U+10FFFF, with a complete tail.
+        let tail = format!("dir\n{END}");
+        for bad in [&b"\xc0\xaf"[..], b"\xed\xa0\x80", b"\xf4\x90\x80\x80"] {
+            let input = prefix.as_bytes().chain(bad).chain(tail.as_bytes());
+            assert_eq!(read_output(input).unwrap_err(), INVALID);
+        }
+    }
+
+    #[test]
+    fn complete_marker_does_not_mask_a_final_read_error() {
+        use std::io::{self, ErrorKind, Read};
+        struct FailedRead(ErrorKind);
+        impl Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(self.0, "fixture diagnostic"))
+            }
+        }
+
+        let full = format!("{HEAD}{ROOT}{END}");
+        for (kind, reason) in [(ErrorKind::TimedOut, "超时"), (ErrorKind::ConnectionReset, "断开")] {
+            let error = read_output(full.as_bytes().chain(FailedRead(kind))).unwrap_err();
+            assert!(error.contains(reason));
+            assert!(!error.contains("fixture diagnostic"));
         }
     }
 

@@ -10,12 +10,17 @@ use std::{
     time::Duration,
 };
 
+const INPUT_CLOSED: &str = "终端输入通道已关闭";
+
 pub enum Input {
+    /// Raw PTY bytes, including control keys and fragments of UTF-8 sequences.
     Text(Vec<u8>),
+    /// Columns and rows. The pump applies the desktop PTY bounds to both axes.
     Resize(u32, u32),
 }
 
 /// A confirmed broadcast is one input queue entry, including any requested CR.
+/// The 4096-byte limit excludes that CR. Never truncate or normalize the line.
 /// Keep ordinary interactive keystrokes (including control bytes) independent.
 pub fn broadcast_input(data: String, enter: bool) -> Result<Input> {
     let line = if enter {
@@ -23,11 +28,11 @@ pub fn broadcast_input(data: String, enter: bool) -> Result<Input> {
     } else {
         &data
     };
-    if line.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty() {
-        return Err("广播命令不能为空".into());
-    }
     if line.len() > 4096 {
         return Err("广播命令不能超过 4096 个 UTF-8 字节".into());
+    }
+    if line.chars().all(|c| c.is_whitespace() || c == '\u{feff}') {
+        return Err("广播命令不能为空".into());
     }
     if line.chars().any(|c| c.is_control() || matches!(c,
         '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}' |
@@ -39,6 +44,8 @@ pub fn broadcast_input(data: String, enter: bool) -> Result<Input> {
 
 /// A pending write must retain its buffer and offset during a WouldBlock retry.
 /// A resize returns false when the transport would block, true on success.
+/// Output is a byte stream. A callback can receive part of a UTF-8 sequence.
+/// EOF with an unfinished text write is an error unless the caller cancelled.
 pub fn pump<T: Read + Write>(
     channel: &mut T,
     rx: Receiver<Input>,
@@ -47,44 +54,63 @@ pub fn pump<T: Read + Write>(
     mut output: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     let mut buf = [0; 16 * 1024];
-    let mut pending = Vec::new();
+    let mut pending = None;
     let mut offset = 0;
-    let mut size = None;
     while !cancelled.load(Ordering::Relaxed) {
         let mut active = false;
-        if offset == pending.len() && size.is_none() {
+        if pending.is_none() {
             match rx.try_recv() {
                 Err(TryRecvError::Disconnected) => break,
                 Err(TryRecvError::Empty) => {}
-                Ok(Input::Resize(c, r)) => size = Some((c, r)),
-                Ok(Input::Text(bytes)) => {
-                    pending = bytes;
+                Ok(input) => {
+                    pending = Some(input);
                     offset = 0;
                 }
             }
         }
-        if let Some((c, r)) = size {
-            if resize(channel, c, r)? { size = None; }
-        }
-        if offset < pending.len() {
-            match channel.write(&pending[offset..]) {
-                Ok(0) => return Err("终端输入通道已关闭".into()),
-                Ok(n) => {
-                    offset += n;
+        match pending.as_ref() {
+            Some(&Input::Resize(c, r)) => {
+                // Match the initial PTY and terminal_resize bounds in the desktop bridge.
+                if resize(channel, c.clamp(2, 1000), r.clamp(1, 500))? {
+                    pending = None;
                     active = true;
                 }
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
-                Err(_) => return Err("终端输入失败".into()),
             }
+            Some(Input::Text(bytes)) if bytes.is_empty() => {
+                pending = None;
+                active = true;
+            }
+            Some(Input::Text(bytes)) => {
+                let remaining = &bytes[offset..];
+                match channel.write(remaining) {
+                    Ok(0) => return Err(INPUT_CLOSED.into()),
+                    // Check before adding so even a bogus usize::MAX cannot wrap the offset.
+                    Ok(n) if n <= remaining.len() => {
+                        offset += n;
+                        if offset == bytes.len() {
+                            pending = None;
+                        }
+                        active = true;
+                    }
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                    _ => return Err("终端输入失败".into()),
+                }
+            }
+            None => {}
         }
         match channel.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
+            Ok(0) => {
+                if matches!(pending, Some(Input::Text(_))) && !cancelled.load(Ordering::Relaxed) {
+                    return Err(INPUT_CLOSED.into());
+                }
+                break;
+            }
+            Ok(n) if n <= buf.len() => {
                 output(&buf[..n])?;
                 active = true;
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
-            Err(_) => return Err("终端连接中断".into()),
+            _ => return Err("终端连接中断".into()),
         }
         if !active { thread::sleep(Duration::from_millis(10)); }
     }
