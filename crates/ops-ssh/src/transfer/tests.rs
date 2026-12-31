@@ -30,6 +30,71 @@ fn idle(q: &Queue) -> Vec<Row> {
 }
 
 #[test]
+fn upload_size_expires_on_reopen_but_not_when_skipping_the_conflict() {
+    for policy in [Policy::Skip, Policy::Overwrite, Policy::Rename] {
+        let dir = tempfile::tempdir().unwrap();
+        let q = queue(&dir, |_, policy, control| {
+            if policy.is_some() { return Err("模拟重新打开失败".into()); }
+            control.inspected(Some(0));
+            Ok(Outcome::Conflict)
+        });
+        let mut request = Request::upload("/fixtures", dir.path().join("源")).unwrap();
+        request.estimate = Some(u64::MAX);
+        q.enqueue(vec![request]).unwrap();
+        let paused = idle(&q);
+        assert_eq!(paused[0].progress.total, Some(0));
+        q.resolve(&paused[0].id, policy, false).unwrap();
+        let rows = idle(&q);
+        let (phase, size) = match policy {
+            Policy::Skip => (Phase::Cancelled, Some(0)),
+            _ => (Phase::Failed, None),
+        };
+        assert_eq!((rows[0].phase, rows[0].progress.total), (phase, size));
+        let events = Store(dir.path().into()).audit().read().unwrap().events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].size_bytes, size);
+    }
+}
+
+#[test]
+fn upload_open_failure_discards_the_initial_metadata_before_audit() {
+    let dir = tempfile::tempdir().unwrap();
+    let q = queue(&dir, |_, _, _| Err("模拟打开失败".into()));
+    let mut request = Request::upload("/fixtures", dir.path().join("源")).unwrap();
+    request.estimate = Some(u64::MAX);
+    q.enqueue(vec![request]).unwrap();
+    let rows = idle(&q);
+    assert_eq!((rows[0].phase, rows[0].progress.total), (Phase::Failed, None));
+    let events = Store(dir.path().into()).audit().read().unwrap().events;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].size_bytes, None);
+}
+
+#[test]
+fn retry_after_upload_failure_does_not_audit_the_original_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let attempts = AtomicUsize::new(0);
+    let q = queue(&dir, move |_, _, control| {
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            control.inspected(Some(0));
+            return Err("模拟关闭失败".into());
+        }
+        Err("模拟源文件已消失".into())
+    });
+    let mut request = Request::upload("/fixtures", dir.path().join("源")).unwrap();
+    request.estimate = Some(u64::MAX);
+    q.enqueue(vec![request]).unwrap();
+    let first = idle(&q);
+    q.retry(&first[0].id).unwrap();
+    let retry = idle(&q);
+    assert_eq!(retry[0].phase, Phase::Failed);
+    let events = Store(dir.path().into()).audit().read().unwrap().events;
+    assert_eq!(events.len(), 2);
+    assert_eq!((events[1].size_bytes, events[0].size_bytes), (Some(0), None));
+    assert_eq!(retry[0].progress.total, None);
+}
+
+#[test]
 fn fifo_across_batches_cancels_waiting_and_allows_clear_only_after_completion() {
     let dir = tempfile::tempdir().unwrap();
     let order = Arc::new(Mutex::new(Vec::new()));
@@ -222,6 +287,45 @@ fn overwrite_all_requires_regular_targets_and_rename_skips_existing_suffixes() {
 }
 
 #[test]
+fn rename_checks_the_thousandth_suffix_but_never_the_next_one() {
+    for last_free in [true, false] {
+        let mut checks = 0;
+        let result = plan("文件.tar.gz", Some(Policy::Rename), &Control::default(), |name| {
+            checks += 1;
+            Ok(!last_free || name != "文件.tar (1000).gz")
+        });
+        assert_eq!(checks, 1001); // Original plus exactly 1,000 alternatives.
+        if last_free {
+            assert_eq!(result, Ok(Plan::Write { name: "文件.tar (1000).gz".into(), overwrite: false }));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn fourth_suffix_digit_must_fit_before_checking_the_last_candidate() {
+    for extra in ["", "x"] {
+        let stem = format!("{}{extra}", "📄".repeat(61));
+        let last = format!("{stem} (1000).txt");
+        assert_eq!(last.len(), 255 + extra.len());
+        let mut checked = 0;
+        let result = plan(&format!("{stem}.txt"), Some(Policy::Rename), &Control::default(), |name| {
+            assert!(name.len() <= 255);
+            checked += 1;
+            Ok(name != last)
+        });
+        if extra.is_empty() {
+            assert_eq!(checked, 1001);
+            assert_eq!(result, Ok(Plan::Write { name: last, overwrite: false }));
+        } else {
+            assert_eq!(checked, 1000); // Original and suffixes 1..=999 only.
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
 fn conflict_policy_does_not_enable_overwrite_on_a_missing_target() {
     let c = Control::default();
     assert_eq!(plan("a", Some(Policy::Overwrite), &c, |_| Ok(false)).unwrap(),
@@ -282,6 +386,29 @@ fn short_writes_unknown_lengths_and_changed_source_sizes() {
     assert_eq!(c.lock().bytes, 8);
     for n in [3,5] {
         assert!(files::copy(&mut &b"data"[..], &mut io::sink(), Some(n), &Control::default()).is_err());
+    }
+}
+
+#[test]
+fn invalid_io_counts_never_advance_the_meter() {
+    struct BadReader;
+    impl Read for BadReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { Ok(buf.len() + 1) }
+    }
+    struct BadWriter(usize);
+    impl Write for BadWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> { Ok(self.0) }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let c = Control::default();
+    let mut out = Vec::new();
+    assert!(files::copy(&mut BadReader, &mut out, None, &c).is_err());
+    assert!(out.is_empty());
+    assert_eq!(c.lock().bytes, 0);
+    for count in [0, 4, usize::MAX] {
+        let c = Control::default();
+        assert!(files::copy(&mut &b"abc"[..], &mut BadWriter(count), None, &c).is_err());
+        assert_eq!(c.lock().bytes, 0);
     }
 }
 

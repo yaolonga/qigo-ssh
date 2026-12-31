@@ -1,6 +1,6 @@
 use crate::audit::{Action, Target};
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
-use ops_core::{check_access, validate_profile, Result};
+use ops_core::{check_access, valid_text, validate_profile, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::{ErrorKind, Read, Write}, path::{Path, PathBuf}};
 use tempfile::NamedTempFile;
@@ -55,6 +55,38 @@ fn valid_pin(pin: &str) -> bool {
     })
 }
 
+// Match the reachability display rules without stripping characters from
+// identities. Each field still decides whether empty or blank text is legal.
+fn valid_profile_text(text: &str) -> bool {
+    if crate::contains_text_controls(text) { return false; }
+    let mut has_content = false;
+    for c in text.chars() {
+        match c {
+            '\u{00ad}' | '\u{034f}' | '\u{17b4}'..='\u{17b5}' | '\u{180e}' | '\u{200b}' |
+            '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' |
+            '\u{feff}' | '\u{fff0}'..='\u{fffb}' |
+            '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' |
+            '\u{1d173}'..='\u{1d17a}' |
+            // Include reserved default-ignorables, except the selectors below.
+            '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}' => return false,
+            // JSON accepts Unicode noncharacters, including the last two scalars of each plane.
+            '\u{fdd0}'..='\u{fdef}' => return false,
+            _ if (c as u32 & 0xffff) >= 0xfffe => return false,
+            // Fillers, blank Braille, joiners and selectors can accompany text.
+            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' |
+            '\u{200c}' | '\u{200d}' | '\u{180b}'..='\u{180d}' | '\u{180f}' |
+            '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}' => {}
+            _ if !c.is_whitespace() => has_content = true,
+            _ => {}
+        }
+    }
+    has_content || text.trim().is_empty()
+}
+
+fn valid_profile_id(id: &str) -> bool {
+    valid_text(id, 128) && valid_profile_text(id)
+}
+
 impl Profile {
     fn clear_usage(&mut self) {
         self.favorite = false;
@@ -62,6 +94,15 @@ impl Profile {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.name.len() > 128 {
+            return Err("连接名称不能超过 128 个 UTF-8 字节".into());
+        }
+        if self.username.len() > 128 {
+            return Err("用户名不能超过 128 个 UTF-8 字节".into());
+        }
+        if !valid_profile_text(&self.name) || !valid_profile_text(&self.username) {
+            return Err("连接名称和用户名不能包含控制字符、Unicode 非字符或仅由不可见字符组成".into());
+        }
         if self.last_used_at.is_some_and(|ms| ms > 8_640_000_000_000_000) {
             return Err("最近使用时间超出有效范围".into());
         }
@@ -75,14 +116,20 @@ impl Profile {
             Auth::Key if self.key_path.is_none() => return Err("请选择私钥文件".into()),
             _ => {}
         }
+        if let Some(path) = &self.key_path {
+            if path.len() > 4096 {
+                return Err("私钥路径不能超过 4096 个 UTF-8 字节".into());
+            }
+            if !valid_profile_text(path) {
+                return Err("私钥路径不能包含控制字符、Unicode 非字符或不可见格式符".into());
+            }
+        }
         if self.tags.len() > 16 {
             return Err("每条连接最多 16 个标签".into());
         }
         // Check the original text before trimming, including at the edges.
-        if std::iter::once(&self.group).chain(&self.tags).any(|s| {
-            s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        }) {
-            return Err("分组和标签不能包含换行或控制字符".into());
+        if std::iter::once(&self.group).chain(&self.tags).any(|s| !valid_profile_text(s)) {
+            return Err("分组和标签不能包含控制字符、Unicode 非字符或仅由不可见字符组成".into());
         }
         if self.group.trim().len() > 64 {
             return Err("分组名称不能超过 64 个 UTF-8 字节".into());
@@ -135,6 +182,35 @@ pub struct Store(pub PathBuf);
 
 const COLLECTION_LIMIT: usize = 2 * 1024 * 1024;
 
+fn decode_profiles(bytes: &[u8]) -> Result<Vec<Profile>> {
+    const INVALID: &str = "servers.json 格式错误，已保留原文件";
+    // Only report positions and known field names. Serde errors can contain input text.
+    let rows: Vec<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_slice(bytes).map_err(|e| {
+            if e.is_eof() {
+                format!("servers.json 格式错误（第 {} 行意外结束），已保留原文件", e.line())
+            } else if e.is_syntax() {
+                format!("servers.json 格式错误（第 {} 行，第 {} 列），已保留原文件", e.line(), e.column())
+            } else {
+                INVALID.to_owned()
+            }
+        })?;
+    for (i, row) in rows.iter().enumerate() {
+        for field in ["id", "name", "host", "port", "username", "auth"] {
+            if !row.contains_key(field) {
+                return Err(format!("servers.json 第 {} 条连接缺少字段 {field}，已保留原文件", i + 1));
+            }
+        }
+        // As in v1 backups, auth is a string, never an externally tagged object.
+        if !row.get("auth").is_some_and(serde_json::Value::is_string) {
+            return Err(format!("servers.json 第 {} 条连接的 auth 须为字符串，已保留原文件", i + 1));
+        }
+    }
+    drop(rows);
+    // Decode the original bytes so escaped duplicate keys cannot collapse in a map.
+    serde_json::from_slice(bytes).map_err(|_| INVALID.into())
+}
+
 impl Store {
     pub fn file(&self) -> PathBuf { self.0.join("servers.json") }
 
@@ -144,18 +220,26 @@ impl Store {
     }
 
     pub fn list(&self) -> Result<Vec<Profile>> {
-        let bytes = match fs::read(self.file()) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(_) => return Err("无法读取 servers.json".into()),
-        };
-        let mut rows: Vec<Profile> = serde_json::from_slice(&bytes)
-            .map_err(|_| "servers.json 格式错误，已保留原文件")?;
+        let Some(bytes) = self.read_collection_bytes(&self.file())? else { return Ok(Vec::new()); };
+        let mut rows = decode_profiles(&bytes)?;
         for row in &mut rows {
             row.validate_and_normalize()?;
         }
-        route::validate(&rows)?;
+        Self::validate_links(&rows)?;
         Ok(rows)
+    }
+
+    fn validate_links(rows: &[Profile]) -> Result<()> {
+        // Check both ends after draft assignment and backup ID remapping.
+        for row in rows {
+            if !valid_profile_id(&row.id) {
+                return Err("servers.json 中的连接 ID 无效或重复".into());
+            }
+            if row.jump_profile_id.as_deref().is_some_and(|id| !valid_profile_id(id)) {
+                return Err("servers.json 中的跳板机连接 ID 无效".into());
+            }
+        }
+        route::validate(rows)
     }
 
     // Never reorder the store itself, backups or MCP listings by local usage.
@@ -175,9 +259,16 @@ impl Store {
     }
 
     fn write(&self, rows: &[Profile]) -> Result<()> {
-        route::validate(rows)?;
-        let bytes = serde_json::to_vec_pretty(rows).map_err(|_| "配置编码失败")?;
-        self.write_atomic(&self.file(), &bytes)
+        // All mutators share this final check, including imports and usage changes.
+        for row in rows {
+            row.validate()?;
+            // Reads allow per-hop diagnostics, but never persist a malformed pin.
+            if row.fingerprint.as_deref().is_some_and(|pin| !valid_pin(pin)) {
+                return Err("servers.json 中有无效指纹，已保留原文件，请先备份并修复".into());
+            }
+        }
+        Self::validate_links(rows)?;
+        self.write_collection(&self.file(), rows)
     }
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<()> {
@@ -188,13 +279,22 @@ impl Store {
         Ok(())
     }
 
-    // Snippets and forwards are independent, bounded arrays of JSON objects.
     fn read_collection<T: serde::de::DeserializeOwned>(&self, path: &Path) -> Result<Vec<T>> {
+        let Some(bytes) = self.read_collection_bytes(path)? else { return Ok(Vec::new()); };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let invalid = || format!("{name} 格式或内容错误，已保留原文件");
+        // Reject positional arrays, then decode the original bytes to catch duplicate keys.
+        let shape: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if !shape.iter().all(serde_json::Value::is_object) { return Err(invalid()); }
+        drop(shape);
+        serde_json::from_slice(&bytes).map_err(|_| invalid())
+    }
+
+    fn read_collection_bytes(&self, path: &Path) -> Result<Option<Vec<u8>>> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let unreadable = || format!("无法读取 {name}，请检查文件和权限");
-        let invalid = || format!("{name} 格式或内容错误，已保留原文件");
         match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Ok(meta) if meta.is_file() => {}
             _ => return Err(unreadable()),
         }
@@ -205,11 +305,7 @@ impl Store {
         if bytes.len() > COLLECTION_LIMIT {
             return Err(format!("{name} 超过 2 MiB 限制，未写入"));
         }
-        // Reject positional arrays, then decode the original bytes to catch duplicate keys.
-        let shape: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if shape.iter().any(|row| !row.is_object()) { return Err(invalid()); }
-        drop(shape);
-        serde_json::from_slice(&bytes).map_err(|_| invalid())
+        Ok(Some(bytes))
     }
 
     fn write_collection<T: Serialize>(&self, path: &Path, rows: &[T]) -> Result<()> {
@@ -437,5 +533,32 @@ mod tests {
         fs::write(db.file(), b"bad").unwrap();
         assert!(db.delete("missing").is_err());
         assert_eq!(&fs::read(db.file()).unwrap(), b"bad");
+    }
+
+    #[test]
+    fn write_rechecks_every_candidate_before_replacing_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store(dir.path().into());
+        let first = shared_key_profile(&db);
+        let before = fs::read(db.file()).unwrap();
+        let mut second = first.clone();
+        second.id = "other".into();
+        second.name.clear();
+        assert!(db.write(&[first, second]).is_err());
+        assert_eq!(fs::read(db.file()).unwrap(), before);
+    }
+
+    #[test]
+    fn failed_persist_removes_the_temp_file_and_allows_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store(dir.path().into());
+        // Force the final rename to fail, independently of filesystem permissions.
+        fs::create_dir(db.file()).unwrap();
+        assert_eq!(db.write(&[]).unwrap_err(), "保存配置失败");
+        assert!(db.file().is_dir());
+        assert_eq!(fs::read_dir(&db.0).unwrap().count(), 1);
+        fs::remove_dir(db.file()).unwrap();
+        db.write(&[]).unwrap();
+        assert_eq!(fs::read(db.file()).unwrap(), b"[]");
     }
 }

@@ -137,14 +137,14 @@ impl Store {
             source.entry(row.id.as_str()).and_modify(|index| *index = None).or_insert(Some(i));
         }
         let mut links = Vec::with_capacity(total);
-        for row in &incoming {
+        for (index, row) in incoming.iter().enumerate() {
             links.push(match row.jump_profile_id.as_deref() {
                 None => None,
                 Some(id) => match source.get(id) {
                     Some(Some(i)) => Some(*i),
                     Some(None) => return Err("备份中被引用的跳板机 ID 重复，无法确定引用".into()),
                     None if local.contains(id) => None,
-                    None => return Err(format!("「{}」引用的跳板机不存在", row.name)),
+                    None => return Err(route::missing_jump(index)),
                 },
             });
         }

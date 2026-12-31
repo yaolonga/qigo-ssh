@@ -29,7 +29,16 @@ struct Owner {
 impl Remote {
     pub fn list_ports(&self) -> Result<Vec<ListeningPort>> {
         let (output, code) = self.run_with_reader(COLLECT, |channel| read_output(channel))?;
-        parse(&output, code)
+        ListeningPort::parse_output(&output, code)
+    }
+}
+
+impl ListeningPort {
+    /// Parse UTF-8 output and exit status from the fixed, headerless ss query.
+    /// Only a successful reply containing just the final marker means no sockets.
+    /// A malformed row rejects the entire snapshot.
+    pub fn parse_output(output: &str, code: i32) -> Result<Vec<Self>> {
+        parse(output, code)
     }
 }
 
@@ -38,15 +47,52 @@ fn read_output(reader: impl std::io::Read) -> Result<String> {
 }
 
 fn failure(output: &str, code: i32) -> &'static str {
-    let text = output.to_ascii_lowercase();
-    if code == 127 || text.contains("ss: not found") || text.contains("ss: command not found") {
-        "远端找不到 ss 命令，请检查 iproute2 安装和命令路径"
-    } else if code == 126 || text.contains("permission denied") || text.contains("operation not permitted") {
-        "没有权限查询监听端口，请检查当前账号权限"
-    } else if code == 124 || text.contains("timed out") {
-        "读取监听端口超时，请稍后手动刷新"
-    } else if code == 255 || text.contains("connection closed") || text.contains("broken pipe") {
-        "连接已断开，请重新连接"
+    const MISSING: &str = "远端找不到 ss 命令，请检查 iproute2 安装和命令路径";
+    const DENIED: &str = "没有权限查询监听端口，请检查当前账号权限";
+    const TIMEOUT: &str = "读取监听端口超时，请稍后手动刷新";
+    const CLOSED: &str = "连接已断开，请重新连接";
+    match code {
+        127 => return MISSING,
+        126 => return DENIED,
+        124 => return TIMEOUT,
+        255 => return CLOSED,
+        _ => {}
+    }
+
+    // stderr is merged with stdout. The final users: field can contain
+    // diagnostic phrases even when ss stopped halfway through a name.
+    // A bare CR also ends that field in diagnostics. Successful rows stay LF-only.
+    let mut text = String::with_capacity(output.len() + 1);
+    for line in output.split(['\r', '\n']) {
+        // Keep the delimiter so "deniedusers:((..." cannot become a whole
+        // word by cutting off the 'u'. Still exclude the name itself.
+        let diagnostic = line.split_inclusive("users:((\"").next().unwrap_or_default();
+        text.push_str(diagnostic);
+        text.push('\n');
+    }
+    text.make_ascii_lowercase();
+    // Avoid partial words such as "broken pipeline". For ss itself, require
+    // a line start, shell separator or path separator as before.
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let has_phrase = |phrase: &str| {
+        text.match_indices(phrase).any(|(i, _)| {
+            let before = &text[..i];
+            let start = if phrase.starts_with("ss:") {
+                before.is_empty() || before.ends_with([' ', '\t', '\n', ':', '/'])
+            } else {
+                !before.ends_with(word)
+            };
+            start && !text[i + phrase.len()..].starts_with(word)
+        })
+    };
+    if has_phrase("ss: not found") || has_phrase("ss: command not found") {
+        MISSING
+    } else if has_phrase("permission denied") || has_phrase("operation not permitted") {
+        DENIED
+    } else if has_phrase("timed out") {
+        TIMEOUT
+    } else if has_phrase("connection closed") || has_phrase("broken pipe") {
+        CLOSED
     } else {
         "查询监听端口失败，请确认远端为 Linux 且支持 iproute2 的 ss 命令"
     }
@@ -62,7 +108,8 @@ fn decimal(value: &str, max_digits: usize) -> Option<u32> {
 fn address(text: &str) -> bool {
     if text.len() > 64 { return false; }
     fn zone_ok(zone: &str) -> bool {
-        !zone.is_empty() && zone.len() <= 15 &&
+        // Linux excludes the names "." and ".." but allows dots within names.
+        !matches!(zone, "" | "." | "..") && zone.len() <= 15 &&
             zone.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-@".contains(&b))
     }
     fn split_zone(value: &str) -> Option<&str> {
@@ -84,6 +131,25 @@ fn address(text: &str) -> bool {
     split_zone(text).is_some_and(|host| host == "*" || host.parse::<IpAddr>().is_ok())
 }
 
+fn is_noncharacter(c: char) -> bool {
+    // Unicode reserves this block and the last two code points of every plane.
+    matches!(c, '\u{fdd0}'..='\u{fdef}') || (c as u32 & 0xffff) >= 0xfffe
+}
+
+fn valid_owner_name(name: &str) -> bool {
+    // Include reserved Default_Ignorable_Code_Point ranges (Unicode 16.0).
+    // Fillers, blank Braille, joiners and selectors need other content.
+    name.len() <= 255 && !name.contains('"') && !name.chars().any(|c| is_noncharacter(c) || matches!(c,
+        '\u{00ad}' | '\u{034f}' | '\u{17b4}'..='\u{17b5}' | '\u{180e}' | '\u{200b}' |
+        '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}' |
+        '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' |
+        '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')) &&
+        name.chars().any(|c| !c.is_whitespace() && !matches!(c,
+            '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{2800}' |
+            '\u{200c}' | '\u{200d}' | '\u{180b}'..='\u{180d}' | '\u{180f}' |
+            '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
+}
+
 // With -p an inaccessible process produces no users: field. A present field
 // must be complete. Keep all visible owners but never expose fd or raw text.
 fn owners(field: &str) -> Option<Vec<Owner>> {
@@ -92,7 +158,7 @@ fn owners(field: &str) -> Option<Vec<Owner>> {
     let mut result = Vec::new();
     for _ in 0..MAX_OWNERS {
         let (name, tail) = rest.strip_prefix("(\"")?.split_once("\",pid=")?;
-        if name.len() > 255 || name.trim().is_empty() || name.contains('"') { return None; }
+        if !valid_owner_name(name) { return None; }
         let (pid, tail) = tail.split_once(",fd=")?;
         let pid = decimal(pid, 10)?;
         if pid == 0 || pid > i32::MAX as u32 { return None; }
@@ -239,6 +305,124 @@ mod tests {
             reject(&format!("{TCP} users:((\"a{c}b\",pid=1,fd=2))"));
             reject(&format!("{UDP}{c}"));
         }
+    }
+
+    #[test]
+    fn split_utf8_reads_are_valid_but_eof_inside_a_name_is_not() {
+        use std::io::Read;
+
+        let reply = format!("{TCP}\n{UDP} users:((\"é测🦀\",pid=2,fd=3))\n{END}");
+        for cut in (0..reply.len()).filter(|&i| !reply.is_char_boundary(i)) {
+            let (first, second) = reply.as_bytes().split_at(cut);
+            assert_eq!(read_output(first.chain(second)).unwrap(), reply);
+            assert_eq!(read_output(first).unwrap_err(), INVALID);
+        }
+    }
+
+    #[test]
+    fn malformed_utf8_cannot_be_completed_by_the_owner_suffix_or_marker() {
+        use std::io::Read;
+
+        let head = format!("{UDP} users:((\"代理");
+        let tail = format!("\",pid=1,fd=0))\n{END}");
+        for bytes in [
+            &b"\xc0\x80"[..],         // Overlong NUL.
+            &b"\xed\xa0\x80"[..],     // Surrogate.
+            &b"\xf4\x90\x80\x80"[..], // Above U+10FFFF.
+            &b"\xf0\x9f\x92"[..],     // Missing final continuation byte.
+        ] {
+            for cut in 1..bytes.len() {
+                let (left, right) = bytes.split_at(cut);
+                let input = head.as_bytes().chain(left).chain(right).chain(tail.as_bytes());
+                assert_eq!(read_output(input).unwrap_err(), INVALID);
+            }
+            assert_eq!(read_output(bytes.chain(END.as_bytes())).unwrap_err(), INVALID);
+        }
+    }
+
+    #[test]
+    fn read_errors_before_or_after_the_marker_never_return_a_snapshot() {
+        use std::io::{self, ErrorKind, Read};
+
+        struct Failed(ErrorKind);
+        impl Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(self.0, "fixture details"))
+            }
+        }
+
+        let reply = format!("{TCP}\n{END}");
+        for (kind, expected) in [
+            (ErrorKind::TimedOut, "读取命令结果超时，请稍后重试"),
+            (ErrorKind::UnexpectedEof, "读取命令结果失败，SSH 连接可能已断开"),
+            (ErrorKind::ConnectionReset, "读取命令结果失败，SSH 连接可能已断开"),
+        ] {
+            for prefix in ["", END, &reply[..reply.len() - 1], &reply] {
+                let reader = prefix.as_bytes().chain(Failed(kind));
+                assert_eq!(read_output(reader).unwrap_err(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_reads_do_not_end_an_empty_snapshot() {
+        use std::io::{self, ErrorKind, Read};
+
+        struct InterruptOnce(bool);
+        impl Read for InterruptOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                Ok(0)
+            }
+        }
+
+        let read = |head: &[u8], tail: &[u8]| {
+            read_output(head.chain(InterruptOnce(true)).chain(tail)).unwrap()
+        };
+        assert!(parse(&read(b"", b""), 0).is_err());
+        for cut in 0..=END.len() {
+            let (head, tail) = END.as_bytes().split_at(cut);
+            assert!(parse(&read(head, tail), 0).unwrap().is_empty());
+        }
+        let reply = read(END.as_bytes(), b"warning\n");
+        assert!(parse(&reply, 0).is_err());
+    }
+
+    #[test]
+    fn byte_limit_precedes_utf8_errors_in_trailing_data_after_the_marker() {
+        use std::io::Read;
+
+        for ch in ["é", "测", "🦀"] {
+            for cut in 1..ch.len() {
+                let padding = vec![b' '; MAX_OUTPUT as usize - END.len() - cut];
+                let read = |n| {
+                    let input = END.as_bytes().chain(padding.as_slice()).chain(&ch.as_bytes()[..n]);
+                    read_output(input).unwrap_err()
+                };
+                assert_eq!(read(cut), INVALID);
+                assert_eq!(read(cut + 1), "输出超过 512 KiB 限制");
+            }
+        }
+    }
+
+    #[test]
+    fn a_valid_reply_at_the_byte_limit_only_probes_one_extra_byte() {
+        use std::io::Read;
+
+        let width = MAX_LINE - 1;
+        let mut reply = format!("{TCP:<width$}\n").repeat(MAX_OUTPUT as usize / MAX_LINE - 1);
+        let last = width - END.len();
+        reply.push_str(&format!("{UDP:<last$}\n{END}"));
+        assert_eq!(reply.len(), MAX_OUTPUT as usize);
+        let output = read_output(reply.as_bytes()).unwrap();
+        assert_eq!(parse(&output, 0).unwrap().len(), 16);
+
+        let mut tail = &b"\xffunread"[..];
+        let input = reply.as_bytes().chain(&mut tail);
+        assert_eq!(read_output(input).unwrap_err(), "输出超过 512 KiB 限制");
+        assert_eq!(tail, b"unread");
     }
 
     #[test]

@@ -38,8 +38,7 @@ impl Request {
         })
     }
 
-    // Also called before using the remote basename in a native dialog or join.
-    pub fn check_download(directory: &str, name: &str) -> Result<()> {
+    pub(super) fn validate_download_path(directory: &str, name: &str) -> Result<()> {
         validate_dir(directory)?;
         upload_path(directory, name)?;
         if name.contains(':') { return Err("不能将此远程名称用作本地文件名".into()); }
@@ -48,10 +47,18 @@ impl Request {
         Ok(())
     }
 
+    // The desktop uses the remote name in a native dialog before enqueue.
+    pub fn check_download(directory: &str, name: &str) -> Result<()> {
+        Self::validate_download_path(directory, name)?;
+        super::check_remote_text(directory, name)
+    }
+
     pub fn download(directory: &str, name: String, local: PathBuf, estimate: Option<u64>) -> Result<Self> {
-        Self::check_download(directory, &name)?;
+        // Keep construction structural. Enqueue checks the text of every path
+        // together, including requests constructed without the native dialog.
+        Self::validate_download_path(directory, &name)?;
         let destination = local_name(&local)?;
-        Self::check_download(".", &destination)?;
+        Self::validate_download_path(".", &destination)?;
         Ok(Self {
             direction: Direction::Download, directory: directory.into(), local, name, destination, estimate,
         })
@@ -154,6 +161,24 @@ pub(super) fn plan(name: &str, policy: Option<Policy>, control: &Control,
     Ok(Plan::Write { name: destination, overwrite })
 }
 
+// Check the whole chunk before allowing even a partial write. Unknown-length
+// sources are still bounded by the byte counter used for progress and audit.
+fn check_chunk(bytes: u64, count: u64, size: Option<u64>) -> Result<()> {
+    let end = bytes.checked_add(count).ok_or("文件大小超出传输计数上限")?;
+    if size.is_some_and(|limit| end > limit) {
+        return Err("源文件大小发生变化，请重试".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn chunk_can_end_exactly_at_the_counter_limit_but_cannot_wrap() {
+    for size in [None, Some(u64::MAX)] {
+        assert!(check_chunk(u64::MAX - 3, 3, size).is_ok());
+        assert!(check_chunk(u64::MAX - 3, 4, size).is_err());
+    }
+}
+
 pub(super) fn copy(reader: &mut impl Read, writer: &mut impl Write, size: Option<u64>,
                    control: &Control) -> Result<u64> {
     {
@@ -172,16 +197,14 @@ pub(super) fn copy(reader: &mut impl Read, writer: &mut impl Write, size: Option
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(_) => return Err("读取源文件中断，请检查连接和权限".into()),
         };
-        if size.is_some_and(|limit| n as u64 > limit.saturating_sub(bytes)) {
-            return Err("源文件大小发生变化，请重试".into());
-        }
-        let mut pos = 0;
-        while pos < n {
+        let mut chunk = buf.get(..n).ok_or("源文件返回的读取长度无效")?;
+        check_chunk(bytes, n as u64, size)?;
+        while !chunk.is_empty() {
             control.check()?;
-            match writer.write(&buf[pos..n]) {
+            match writer.write(chunk) {
                 Ok(0) => return Err("目标写入中断，请检查剩余空间".into()),
                 Ok(count) => {
-                    pos += count;
+                    chunk = chunk.get(count..).ok_or("目标返回的写入长度无效")?;
                     bytes += count as u64;
                     control.lock().bytes = bytes;
                 }
@@ -202,6 +225,7 @@ pub(super) fn save(db: &Store, request: &Request, policy: Option<Policy>, contro
     let parent = request.local.parent().ok_or("保存路径无效")?.canonicalize()
         .map_err(|_| "无法访问本地保存目录")?;
     let (name, overwrite) = match plan(&request.destination, policy, control, |candidate| {
+        if candidate != request.destination { request.check_local_path(Some(candidate))?; }
         let path = parent.join(candidate);
         protect(db, &path)?;
         local_exists(&path)

@@ -26,6 +26,11 @@ pub(super) fn check_cycles(links: &[Option<usize>]) -> Result<()> {
     Ok(())
 }
 
+// A broken snapshot or backup can contain private text even in a display name.
+pub(super) fn missing_jump(index: usize) -> String {
+    format!("第 {} 条连接引用的跳板机不存在", index + 1)
+}
+
 pub(super) fn validate(rows: &[Profile]) -> Result<()> {
     let mut ids = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
@@ -34,9 +39,9 @@ pub(super) fn validate(rows: &[Profile]) -> Result<()> {
         }
     }
     let mut links = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (i, row) in rows.iter().enumerate() {
         links.push(match &row.jump_profile_id {
-            Some(id) => Some(*ids.get(id).ok_or_else(|| format!("「{}」引用的跳板机不存在", row.name))?),
+            Some(id) => Some(*ids.get(id).ok_or_else(|| missing_jump(i))?),
             None => None,
         });
     }
@@ -106,15 +111,26 @@ impl Route {
         })
     }
 
+    fn location(&self, i: usize) -> String {
+        if i + 1 == self.0.len() { "目标主机".into() }
+        else { format!("跳板机（第 {} 跳）", i + 1) }
+    }
+
     pub(crate) fn label(&self, i: usize) -> String {
+        let location = self.location(i);
         let name = &self.0[i].name;
-        if i + 1 == self.0.len() { format!("目标主机「{name}」") }
-        else { format!("跳板机（第 {} 跳）「{name}」", i + 1) }
+        // Keep simple labels, but don't interpolate URIs, assignments or free text into errors.
+        if name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+            format!("{location}「{name}」")
+        } else {
+            location
+        }
     }
 
     pub(crate) fn require_logins(&self) -> Result<()> {
         if let Some(i) = self.0.iter().position(|p| p.username.is_empty()) {
-            return Err(format!("{}缺少用户名，请先编辑连接补填", self.label(i)));
+            // MCP authorization can fail on a hop that was never shared.
+            return Err(format!("{}缺少用户名，请先编辑连接补填", self.location(i)));
         }
         Ok(())
     }
