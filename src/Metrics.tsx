@@ -7,6 +7,7 @@ import { historyStatsFileName, serializeHistoryStats, summarizeHistory,
   type HistoryStats } from './historyStats'
 import { metricEpisodes, type MetricEpisode } from './metricEpisodes'
 import { metricGaps, type MetricGaps } from './metricGaps'
+import { jumpThreshold, metricTrend, slopeThreshold } from './metricTrend'
 import { formatStatistic, metricReport, metricsCsv } from './metricsExport'
 import { serializeThresholds, thresholdFileName, thresholdSummary, validThresholdPercent } from './thresholdSummary'
 
@@ -151,6 +152,7 @@ function MetricPanel({api,profile,reading:s,error,busy,refresh}:Props & {
         <span className="grow"/>{trend && <span>{trend.count.toLocaleString('zh-CN')} 条采样</span>}
       </summary>
       <HistoryExport history={history} loading={!history && !issue} gaps={gaps}/>
+      {history && <HistoryTrend report={history.report} gaps={gaps}/>}
       {history && <HistoryEpisodes api={api} report={history.report} gaps={gaps} openLimits={()=>show('limits')}/>}
       <div className="history-tools">
         <span>本地历史</span>
@@ -320,6 +322,60 @@ function HistorySummary({summary,gaps}:{summary:HistoryStats;gaps:MetricGaps}) {
       })}
       <div className="disk-summary"><span>汇总 JSON 不含连接名、主机地址或逐点数据。</span></div>
     </> : <div className="hint">所选时段暂无有效使用率趋势点，无法导出汇总 JSON</div>}
+  </section>
+}
+
+const directionLabels = {up:'上升',down:'下降',flat:'平稳',insufficient:'段内时间点不足'}
+const signedChange = (value:number) => (value>0?'+':'')+formatStatistic(value)
+
+function slopeLabel(value:number,flat:boolean) {
+  const rounded = signedChange(value)
+  if (value!==0 && Number(rounded)===0) return '≈0.00'
+  if (flat && Math.abs(Number(rounded))===slopeThreshold) return (value<0?'>':'<')+rounded
+  return rounded
+}
+
+function HistoryTrend({report,gaps}:{report:History['report']; gaps:MetricGaps}) {
+  const {rows,reduced} = report
+  const trends = useMemo(()=>metricTrend(rows,gaps),[rows,gaps])
+  return <section className="metric history-summary" aria-label="趋势分析">
+    <h3>趋势分析</h3>
+    {!trends.some(item=>item.count) ? <div className="used">所选时段暂无有效趋势点</div> : <>
+      <div className="used">
+        {reduced && <span>趋势点已缩减，可能出现缺项或缺口。</span>}
+        {!!gaps.gapCount && <span>已加载的趋势点有 {gaps.gapCount} 处缺口，均值和分位数可能有偏差。</span>}
+        <span>只统计有效点，不补值。缺口或缺项断段，斜率与突变只比较段内数据。</span>
+      </div>
+      {trends.map(({metric,count,segments,direction,slopePerHour,stats,jumps})=>{
+        const latest = jumps.at(-1)
+        return <div key={metric} className={'metric '+metric}>
+          <div className="used">
+            <b>{metricNames[metric]} · {stats?directionLabels[direction]:'暂无有效点'}</b>
+            {stats && <span>{count} 点 · {segments} 段</span>}
+          </div>
+          {stats && <>
+            {slopePerHour!==null && <div className="used">
+              斜率 <b title={String(slopePerHour)}>{slopeLabel(slopePerHour,direction==='flat')}</b> 百分点/小时
+            </div>}
+            <div className="trend-stats">
+              <span>P50<b>{formatStatistic(stats.p50)}%</b></span>
+              <span>P95<b>{formatStatistic(stats.p95)}%</b></span>
+              <span>突变<b>{slopePerHour===null?'—':jumps.length+' 次'}</b></span>
+            </div>
+            {latest && <div className="used">
+              <b>最近突变 {signedChange(latest.delta)} 个百分点</b>
+              <time dateTime={new Date(latest.timestamp).toISOString()}>{fullTime(latest.timestamp)}</time>
+              <span>{formatStatistic(latest.from)}% → {formatStatistic(latest.to)}%</span>
+            </div>}
+          </>}
+        </div>
+      })}
+      <details className="history-details">
+        <summary><Icon name="down" size={14}/>趋势判定规则</summary>
+        <div className="used">P50 是中位数，P95 是第 95 百分位数。各段按实际时间拟合共同斜率，每小时升降不足 {slopeThreshold} 个百分点视为平稳。</div>
+        <div className="used">同段相邻点时间递增且相差至少 {jumpThreshold} 个百分点记一次突变。段内没有两个不同时间点时，无法判断方向或突变。</div>
+      </details>
+    </>}
   </section>
 }
 

@@ -4,12 +4,16 @@ import { allAudits, auditCategory, auditCsv, auditFileName, auditJson, auditResu
   filterAudit, type AuditFilters, type AuditFormat } from './auditFilter'
 import { auditColumns, nextAuditSort, sortAudit, validAuditTime, type AuditColumn, type AuditSort } from './auditSort'
 import { auditSummary, auditSummaryCsv, auditSummaryFileName } from './auditSummary'
+import { auditCategorySummary, filterAuditGroup, type AuditGroup } from './auditCategorySummary'
 import { auditTrend } from './auditTrend'
 import { Modal } from './Dialogs'
 import { Button, Icon } from './Icon'
 
 type LoadedAudit = AuditSnapshot & {loadedAt:number}
+type DetailFilters = AuditFilters & {group:AuditGroup|null}
+type GroupControls = {group:AuditGroup|null; onGroup:(group:AuditGroup|null)=>void}
 
+const allDetails:DetailFilters = {...allAudits,group:null}
 const pageSize = 80
 const sortColumns = Object.keys(auditColumns) as AuditColumn[]
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -92,7 +96,42 @@ function Trend({snapshot}:{snapshot:LoadedAudit}) {
   </details>
 }
 
-function Summary({snapshot,busy,warn}:{snapshot?:LoadedAudit; busy:boolean; warn:(message:string)=>void}) {
+function CategorySummary({events,group,onGroup}:{events:AuditEvent[]} & GroupControls) {
+  const {categories,sources,topFailures} = useMemo(()=>auditCategorySummary(events),[events])
+  function rows(by:AuditGroup['by'], label:string, items:typeof categories) {
+    return <div className="disk-summary" role="group" aria-label={label+'汇总'}
+      style={{margin:'5px 0',gap:2,fontVariantNumeric:'tabular-nums'}}>
+      <b>{label}</b>
+      {items.map(({name,total,success,failed,cancelled,invalid,successRate})=>{
+        const active = group?.by===by && group.name===name
+        if (!total && !active && by==='category') return null
+        return <button key={name} type="button" aria-pressed={active} disabled={!total && !active}
+          style={{width:'100%',display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(94px,100%),1fr))',
+            gap:'2px 5px',whiteSpace:'normal',textAlign:'left',fontSize:'inherit'}}
+          onClick={()=>onGroup(active ? null : {by,name})}>
+          <strong>{name}</strong><span>总数 {total}</span><span>成功 {success}</span>
+          <span style={{color:failed ? 'var(--error)' : undefined}}>失败 {failed}</span>
+          <span>取消 {cancelled}</span><span>成功率 {successRate}%</span>
+          {invalid>0 && <span>结果异常 {invalid}</span>}
+        </button>
+      })}
+    </div>
+  }
+  return <details className="history-details" style={{overflowWrap:'anywhere'}}>
+    <summary style={{flexWrap:'wrap',gap:'2px 10px',padding:'4px 0'}}>
+      <Icon name="down" size={14}/>分类汇总
+      {topFailures.length ? <span>失败最多 · {topFailures.map(row=>row.name+' '+row.failed+' 条').join('、')}</span>
+        : <span>暂无失败</span>}
+    </summary>
+    <div>成功率按各组总数（含取消）计算。选择一行可进一步筛选明细，再点一次取消。</div>
+    {rows('category','类别',categories)}
+    {rows('source','来源',sources)}
+  </details>
+}
+
+function Summary({snapshot,busy,warn,...controls}:{
+  snapshot?:LoadedAudit; busy:boolean; warn:(message:string)=>void
+} & GroupControls) {
   const stats = useMemo(()=>auditSummary(snapshot?.events ?? [],auditCategories),[snapshot])
   const unavailable = busy ? '正在读取日志，暂时无法导出汇总。'
     : !snapshot ? '未能读取日志，无法导出汇总。'
@@ -124,6 +163,7 @@ function Summary({snapshot,busy,warn}:{snapshot?:LoadedAudit; busy:boolean; warn
         <b>类别</b>
         {stats.categories.filter(item=>item.count).map(({name,count})=><span key={name}>{name} {count}</span>)}
       </div>
+      <CategorySummary events={snapshot.events} {...controls}/>
       <Trend snapshot={snapshot}/>
       <small style={{color:'var(--detail)'}}>按全部已加载记录统计，不受筛选、排序或分页影响。汇总 CSV 仅含计数和占比，不含逐条明细。</small>
     </>}
@@ -135,13 +175,13 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
   const [busy,setBusy] = useState(true)
   const [confirm,ask] = useState(false)
   const [error,warn] = useState('')
-  const [filters,setFilters] = useState(allAudits)
+  const [filters,setFilters] = useState(allDetails)
   const [sort,setSort] = useState<AuditSort>(null)
   const [now,setNow] = useState(Date.now)
   const [compact,setCompact] = useState(false)
   const [page,go] = useState(0)
   const list = useRef<HTMLDivElement>(null)
-  function change(patch:Partial<AuditFilters>) {
+  function change(patch:Partial<DetailFilters>) {
     if (snapshot) warn('')
     setFilters(previous=>({...previous,...patch}))
     setNow(Date.now())
@@ -183,12 +223,12 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     setBusy(true); warn('')
     try {
       await api.invoke('clear_audit',undefined)
-      setSnapshot(undefined); ask(false); change(allAudits)
+      setSnapshot(undefined); ask(false); change(allDetails)
       await load()
     } catch (e) { warn(String(e)); setBusy(false) }
   }
 
-  const {category,action,result,range,query,source='all'} = filters
+  const {category,action,result,range,query,source='all',group} = filters
   const actions = useMemo(()=>{
     const names = new Set<string>()
     // Keep the current selection visible even if a refresh drops its last event.
@@ -198,9 +238,11 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     }
     return [...names].sort()
   },[snapshot,category,action])
-  const filtered = category || action || result !== 'all' || range !== 'all' || query || source !== 'all'
-  const clearFilters = filtered && <button onClick={()=>change(allAudits)}>清除筛选</button>
-  const filteredEvents = useMemo(()=>filterAudit(snapshot?.events ?? [],filters,now,auditCategories),[snapshot,filters,now])
+  const filtered = category || action || result !== 'all' || range !== 'all' || query || source !== 'all' || group
+  const clearFilters = filtered && <button onClick={()=>change(allDetails)}>清除筛选</button>
+  const filteredEvents = useMemo(()=>filterAuditGroup(
+    filterAudit(snapshot?.events ?? [],filters,now,auditCategories),group,
+  ),[snapshot,filters,now,group])
   const matches = useMemo(()=>sortAudit(filteredEvents,sort),[filteredEvents,sort])
   const pages = Math.ceil(matches.length / pageSize)
   const disabled = busy || !matches.length
@@ -234,7 +276,7 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
       {snapshot && <b title={snapshot.sizeBytes + ' 字节'}>当前 {bytes(snapshot.sizeBytes,2)}</b>}
       <Button icon="refresh" label="刷新审计日志" disabled={busy} onClick={()=>void load()}/>
     </div>
-    <Summary snapshot={snapshot} busy={busy} warn={warn}/>
+    <Summary snapshot={snapshot} busy={busy} warn={warn} group={group} onGroup={group=>change({group})}/>
     <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',gap:8,margin:'8px 0 6px'}}>
       <div className="search" style={{flexBasis:compact ? 210 : 124}}><Icon name="search"/>
         <input type="search" autoFocus aria-label="搜索审计日志" placeholder="搜索连接、操作、文件名、工具或命令"
@@ -271,6 +313,8 @@ export function AuditLog({api,close}:{api:Backend; close:()=>void}) {
     <div className="process-tools" style={{margin:'0 0 6px',fontSize:12}}>
       <div style={{flexWrap:'wrap'}}>
         <span role="status">{matches.length} / {snapshot?.events.length ?? 0} 条</span>
+        {group && <button type="button" aria-label={'取消汇总筛选 '+group.name}
+          onClick={()=>change({group:null})}>汇总筛选 · {group.name} ×</button>}
         {clearFilters}
       </div>
       <div role="group" aria-label="审计日志排序" style={{flexWrap:'wrap'}}>

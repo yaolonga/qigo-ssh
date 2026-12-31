@@ -8,6 +8,10 @@ import { filterWslContainers, filterWslDistros } from './wslDockerFilter'
 import {
   nextWslContainerSort, sortWslContainers, wslContainerColumns, type WslContainerColumn, type WslContainerSort,
 } from './wslDockerSort'
+import {
+  distroStates, dockerIssues, dockerStates, filterDistroState, filterDockerState,
+  summarizeWslContainers, summarizeWslDistros, type DistroSelection, type DockerSelection,
+} from './wslDockerSummary'
 
 const filters = Object.keys(containerFilters) as ContainerFilter[]
 const columns = Object.keys(wslContainerColumns) as WslContainerColumn[]
@@ -15,6 +19,34 @@ const column:CSSProperties = {display:'flex',flexDirection:'column',minWidth:0,m
 const tools:CSSProperties = {flexWrap:'wrap',gap:6,minHeight:30}
 const scroll:CSSProperties = {overflow:'auto',minHeight:0,overflowWrap:'anywhere'}
 const message = (e:unknown) => e instanceof Error ? e.message : String(e)
+const dockerLabel = (state:string) => state==='unknown' ? '未知' : containerState(state)
+const dockerIssueLabels = dockerIssues.map(dockerLabel).join('、')
+
+type StateCount<K> = {key:K; label:string; count:number}
+
+function StateSummary<K extends string>({name,percent,states,issue,value,choose}:{
+  name:string; percent:number; states:StateCount<K>[]; issue:StateCount<K>
+  value:K|'all'; choose:(key:K|'all')=>void
+}) {
+  const gridTemplateColumns = states.length===2 ? 'repeat(2,minmax(0,1fr))' : 'repeat(4,minmax(0,1fr))'
+  const button = ({key,label,count}:StateCount<K>)=>{
+    const active = value===key
+    const problem = key===issue.key
+    const text = problem ? '异常 '+count+'（'+label+'）' : label+' '+count
+    return <button type="button" key={key} aria-pressed={active} aria-label={name+'汇总，'+text}
+      title={active ? '取消此条件，保留其他筛选' : '计数取完整快照。点击后与其他筛选取交集'}
+      style={{padding:'3px 4px',whiteSpace:'normal',color:problem && count>0 && !active?'var(--amber)':undefined}}
+      onClick={()=>choose(active?'all':key)}>{text}</button>
+  }
+  return <div className="container-counts" role="group" aria-label={name+'完整快照汇总'}
+    style={{gridAutoFlow:'row',gridTemplateColumns,padding:0,fontSize:12,lineHeight:1.35,fontVariantNumeric:'tabular-nums'}}>
+    <div className="container-summary" style={{gridColumn:'1 / -1',margin:0,alignItems:'center'}} title="按完整快照统计">
+      <span>运行中占比 <strong style={{color:'var(--teal)'}}>{percent}%</strong></span>
+      {button(issue)}
+    </div>
+    {states.map(button)}
+  </div>
+}
 
 function useRead<T>(load:()=>Promise<T>, auto=true) {
   const [attempt,setAttempt] = useState(auto ? 1 : 0)
@@ -33,15 +65,18 @@ export function WslDocker({api,close}:{api:Backend; close:()=>void}) {
   const {data, busy, error, refresh} = useRead(useCallback(()=>api.invoke('list_wsl_distros',undefined),[api]))
   const [name,select] = useState('')
   const [query,search] = useState('')
-  const {total,matches} = filterWslDistros(data ?? [],query)
-  // Typing must never switch the Docker target or start a new read.
+  const input = useRef<HTMLInputElement>(null)
+  const [selection,setSelection] = useState<DistroSelection>('all')
+  const summary = useMemo(()=>summarizeWslDistros(data ?? []),[data])
+  const matches = filterDistroState(filterWslDistros(data ?? [],query).matches,selection)
+  // Filtering must never switch the Docker target or start a new read.
   const current = selectedDistro(data ?? [],name)
 
   return <Modal title="本机 WSL 与 Docker" className="transfer-panel" close={close}>
     <div className="fields snippet-tools" style={{...tools,flexShrink:0,marginBlock:10}}>
       {current && <div className="search" style={{flex:'1 1 145px',maxWidth:200,height:30}}>
         <Icon name="search"/>
-        <input type="search" aria-label="筛选 WSL 发行版" placeholder="发行版名称"
+        <input ref={input} type="search" aria-label="筛选 WSL 发行版" placeholder="发行版名称"
           autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
         {query && <Button icon="close" label="清除发行版筛选" onClick={()=>search('')}/>}
       </div>}
@@ -55,9 +90,15 @@ export function WslDocker({api,close}:{api:Backend; close:()=>void}) {
     {data && !current && <p className="hint" role="status">本机尚无 WSL 发行版。请在 Windows 中安装 Linux 发行版，完成首次启动后刷新。</p>}
     {data && current && <div style={{...scroll,display:'flex',flexWrap:'wrap',gap:16,borderTop:'1px solid var(--line)',paddingTop:10}}>
       <section aria-label="WSL 发行版" style={{...column,flex:'1 1 170px',maxHeight:'min(460px, 64vh)'}}>
-        <h3 style={{minHeight:30}}>发行版<span className="count" role="status">{matches.length} / {total}</span></h3>
-        <div style={scroll} key={query}>
-          {!matches.length && <div className="hint" role="status">没有匹配的发行版</div>}
+        <h3 style={{minHeight:30}}>发行版<span className="count" role="status">{matches.length} / {summary.total}</span></h3>
+        <StateSummary<DistroSelection> name="发行版" percent={summary.runningPercent} value={selection} choose={setSelection}
+          issue={{key:'unknown',label:distroStates.unknown,count:summary.issues.length}}
+          states={(['running','stopped'] as const).map(key=>({key,label:distroStates[key],count:summary.counts[key]}))}/>
+        <div style={scroll} key={selection+':'+query}>
+          {!matches.length && <div className="hint"><span role="status">没有匹配的发行版</span>
+            <button className="reset-filters" aria-label="清除发行版全部筛选"
+              onClick={()=>{ search(''); setSelection('all'); input.current?.focus() }}>清除筛选</button>
+          </div>}
           {matches.map(row=>{
             const selected = row.name===current.name
             const state = distroState(row.state)
@@ -69,7 +110,7 @@ export function WslDocker({api,close}:{api:Backend; close:()=>void}) {
                 <strong style={{color:selected?'var(--teal)':'var(--bright)'}}>{row.name}</strong>
                 {row.isDefault && <span className="tag">默认</span>}
               </span>
-              <small style={{marginTop:3}}>WSL {row.version} · {state==='running'?'运行中':state==='stopped'?'已停止':row.state}</small>
+              <small style={{marginTop:3}}>WSL {row.version} · {state==='unknown' && row.state.trim() ? row.state : distroStates[state]}</small>
             </button>
           })}
         </div>
@@ -84,14 +125,18 @@ function DistroPanel({api,distro}:{api:Backend; distro:WslDistro}) {
   const {data,busy,error,refresh} = useRead(useCallback(()=>
     api.invoke('list_wsl_containers',{distro:name}),[api,name]),distroState(distro.state)==='running')
   const [query,search] = useState('')
+  const input = useRef<HTMLInputElement>(null)
   const [filter,select] = useState<ContainerFilter>('all')
+  const [selection,setSelection] = useState<DockerSelection>('all')
   const [sort,order] = useState<WslContainerSort>(null)
   const [view,show] = useState<WslContainer>()
   const [opening,wait] = useState(false)
   const [notice,announce] = useState('')
   const list = useRef<HTMLUListElement>(null)
+  const summary = useMemo(()=>summarizeWslContainers(data ?? []),[data])
   const {counts,matches:filtered} = useMemo(()=>filterWslContainers(data ?? [],query,filter),[data,query,filter])
-  const matches = useMemo(()=>sortWslContainers(filtered,sort),[filtered,sort])
+  const narrowed = useMemo(()=>filterDockerState(filtered,selection),[filtered,selection])
+  const matches = useMemo(()=>sortWslContainers(narrowed,sort),[narrowed,sort])
   useLayoutEffect(()=>{ list.current?.scrollTo(0,0) },[sort])
 
   async function terminal() {
@@ -123,10 +168,13 @@ function DistroPanel({api,distro}:{api:Backend; distro:WslDistro}) {
         <button className="primary" onClick={refresh}><Icon name="refresh"/>{error?'重试读取容器':'读取容器'}</button>
       </div>}
       {data && <>
+        <StateSummary<DockerSelection> name="容器" percent={summary.runningPercent} value={selection} choose={setSelection}
+          issue={{key:'issues',label:dockerIssueLabels,count:summary.issues.length}}
+          states={dockerStates.map(key=>({key,label:dockerLabel(key),count:summary.counts[key]}))}/>
         <div className="snippet-tools">
           <div className="search" style={{flexBasis:86,paddingInline:6,gap:4}}>
             {!query && <Icon name="search"/>}
-            <input type="search" aria-label="筛选 WSL 容器" placeholder="筛选容器" title="名称、镜像、状态、端口或 ID"
+            <input ref={input} type="search" aria-label="筛选 WSL 容器" placeholder="筛选容器" title="名称、镜像、状态、端口或 ID"
               autoComplete="off" spellCheck={false} value={query} onChange={e=>search(e.target.value)}/>
             {query && <Button icon="close" label="清除容器关键词" onClick={()=>search('')}/>}
           </div>
@@ -156,8 +204,11 @@ function DistroPanel({api,distro}:{api:Backend; distro:WslDistro}) {
             <Button icon="refresh" label="刷新容器" onClick={refresh}/>
           </div>
         </div>
-        {!matches.length && <div className="hint" role="status">{counts.all?'没有匹配的容器':'此发行版暂无容器'}</div>}
-        {!!matches.length && <ul className="container-list" ref={list} key={filter+':'+query} aria-label="本机容器列表" style={{minHeight:0}}>
+        {!matches.length && <div className="hint"><span role="status">{counts.all?'没有匹配的容器':'此发行版暂无容器'}</span>
+          {!!counts.all && <button className="reset-filters" aria-label="清除容器全部筛选"
+            onClick={()=>{ search(''); select('all'); setSelection('all'); input.current?.focus() }}>清除筛选</button>}
+        </div>}
+        {!!matches.length && <ul className="container-list" ref={list} key={selection+':'+filter+':'+query} aria-label="本机容器列表" style={{minHeight:0}}>
           {matches.map(row=><li className="container-row" key={row.id}>
             <div style={{alignItems:'center'}}>
               <strong>{row.name}</strong>
@@ -167,7 +218,7 @@ function DistroPanel({api,distro}:{api:Backend; distro:WslDistro}) {
             </div>
             <dl>
               <dt>镜像</dt><dd>{row.image}</dd>
-              <dt>状态</dt><dd className={row.state==='running'?'running':'other'}>{containerState(row.state)} · {row.status}</dd>
+              <dt>状态</dt><dd className={row.state==='running'?'running':'other'}>{row.state.trim() ? containerState(row.state) : '未知'} · {row.status}</dd>
               <dt>端口</dt><dd>{row.ports || '—'}</dd>
             </dl>
           </li>)}

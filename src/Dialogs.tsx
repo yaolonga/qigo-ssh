@@ -54,13 +54,13 @@ export function Editor({ api, original, servers, close, done }: {
   }
   return <Modal title={p.id ? '编辑连接' : '新建连接'} close={close}>
     <form onSubmit={e => { e.preventDefault(); void save() }}>
-      <ProfileInput field="name" issues={issues} autoFocus required maxLength={128}
+      <ProfileInput field="name" issues={issues} autoFocus required
         value={p.name} onChange={e=>patch({name:e.target.value})} placeholder="例如 Web Production"/>
       <div className="fields" style={{alignItems:'flex-start'}}>
         <ProfileInput field="host" issues={issues} required value={p.host}
           placeholder="IP 地址或域名" onChange={e=>patch({host:e.target.value})}/>
-        <ProfileInput field="port" issues={issues} type="number" required min={1} max={65535}
-          value={p.port || ''} onChange={e=>patch({port:Number(e.target.value)})}/>
+        <ProfileInput field="port" issues={issues} type="number" required min={1} max={65535} step={1}
+          value={Number.isFinite(p.port) ? p.port : ''} onChange={e=>patch({port:e.target.valueAsNumber})}/>
       </div>
       <div className="profile-labels">
         <ProfileInput field="username" issues={issues} required autoComplete="off"

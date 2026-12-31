@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import test from 'node:test'
-import { portsCsv } from '../src/portRisk.ts'
+import { addressScope, portsCsv } from '../src/portRisk.ts'
 
 // Resolve the extensionless imports used by Vite under Node's TS loader.
 register('data:text/javascript,'+encodeURIComponent(`
@@ -29,8 +29,12 @@ const web = Object.freeze([
 ])
 
 test('空快照的所有计数归零，各筛选均返回空列表',()=>{
-  const {protocols,families,bindings,bands,distinctPorts} = summarizePorts([])
+  const {protocols,families,bindings,bands,distinctPorts,risks,conflictGroups,conflicts} = summarizePorts([])
   assert.equal(distinctPorts,0)
+  assert.deepEqual(risks,{high:0,medium:0,low:0,unknown:0})
+  assert.equal(conflictGroups,0)
+  assert.equal(conflicts.size,0)
+  assert.deepEqual(select([],{risk:'high',conflictsOnly:true}),[])
   assert.deepEqual(bands,{system:0,registered:0,dynamic:0,invalid:0})
   for (const group of [protocols,...Object.values(families),...Object.values(bindings)]) {
     assert.deepEqual(group,{all:0,tcp:0,udp:0,other:0})
@@ -55,6 +59,9 @@ test('预览快照分别统计 IP 版本和绑定范围内的协议，通配符�
     },
     bands:{system:5,registered:1,dynamic:0,invalid:0},
     distinctPorts:5,
+    risks:{high:3,medium:1,low:2,unknown:0},
+    conflictGroups:1,
+    conflicts:new Map([[web[1],2],[web[4],2]]),
   })
   assert.deepEqual(select(web,{family:'unknown',scope:'wildcard'}),[web[5]])
   assert.deepEqual(select(web,{family:'unknown',scope:'unknown'}),[])
@@ -236,4 +243,172 @@ test('2,048 条快照逐行核对筛选和导出，排序不修改输入',()=>{
   assert.equal(portsCsv(sorted),header+Array.from({length:256},(_,i)=>
     'TCP,'+(50175-4*i)+',[::1]%lo,仅本机,,\r\n').join(''))
   assert.equal(matches[0],rows[1027])
+})
+
+test('绑定风险逐项沿用 addressScope，未知版本的星号与坏地址分开',()=>{
+  const groups = {
+    high:['*','*%eth0','0.0.0.0','[::]%eth0','0:0:0:0:0:0:0:0'],
+    medium:['192.0.2.1','[fe80::1%eth0]','::ffff:192.0.2.1'],
+    low:['127.255.0.1%lo','[::1]','0:0:0:0:0:0:0:1','::ffff:127.2.3.4','[::FFFF:7f00:1]'],
+    unknown:['','?','[::','127.0.0.256','bad%lo'],
+  }
+  const rows = Object.values(groups).flat().map((addr,i)=>socket('tcp',i+1,addr))
+  const {risks} = summarizePorts(rows)
+  assert.equal(Object.values(risks).reduce((a,b)=>a+b),rows.length)
+  for (const [risk,addresses] of Object.entries(groups)) {
+    assert.equal(risks[risk],addresses.length)
+    assert.deepEqual(select(rows,{risk}).map(row=>row.address),addresses)
+    const scope = {high:'wildcard',medium:'other',low:'loopback',unknown:'other'}[risk]
+    for (const address of addresses) assert.equal(addressScope(address),scope)
+  }
+  assert.deepEqual(select(rows,{risk:'high',family:'unknown'}),rows.slice(0,2))
+})
+
+test('进程不可见、多进程与常见用途都不改变风险，不可见行可按端口查找和导出',()=>{
+  const hidden = socket('tcp',3306,'[::]')
+  const shared = socket('tcp',3306,'[::]',[{name:'mock-a',pid:6},{name:'mock-b',pid:7}])
+  const rows = [shared,hidden,socket('tcp',22,'127.0.0.1'),socket('udp',65535,'*')]
+  const summary = summarizePorts(rows)
+  assert.deepEqual(summary.risks,{high:3,medium:0,low:1,unknown:0})
+  assert.equal(summary.conflictGroups,0)
+  assert.deepEqual(select(rows,{risk:'high',query:'3306'}),[hidden,shared])
+  assert.deepEqual(select(rows,{risk:'high',query:'mock-b'}),[shared])
+  assert.deepEqual(select(rows,{risk:'high',query:'数据库'}),[])
+  assert.equal(portsCsv([hidden]),header+'TCP,3306,[::],全部地址,数据库,\r\n')
+})
+
+test('同端口跨 TCP 与 UDP 各自独立，多绑定按协议和端口计组',()=>{
+  const rows = [
+    socket('tcp',53,'0.0.0.0'),socket('udp',53,'[::]'),
+    socket('tcp',53,'127.0.0.53%lo'),socket('udp',53,'192.0.2.1'),socket('udp',53,'[::1]'),
+  ]
+  assert.equal(summarizePorts(rows.slice(0,2)).conflictGroups,0)
+  const {distinctPorts,conflictGroups,conflicts} = summarizePorts(rows)
+  assert.equal(distinctPorts,1)
+  assert.equal(conflictGroups,2)
+  assert.deepEqual(rows.map(row=>conflicts.get(row)),[2,3,2,3,3])
+  assert.deepEqual(select(rows,{protocol:'udp',conflictsOnly:true}),[rows[3],rows[4],rows[1]])
+})
+
+test('重复端点不触发冲突，另一个绑定出现时保留同端点的每一行',()=>{
+  const a = socket('tcp',80,'192.0.2.1')
+  const b = socket('tcp',80,'192.0.2.1',[{name:'mock',pid:5}])
+  const c = socket('tcp',80,'192.0.2.2')
+  const repeats = Object.freeze([a,b,a])
+  assert.deepEqual(select(repeats,{conflictsOnly:true}),[])
+  const rows = Object.freeze([...repeats,c])
+  const {protocols,conflicts,conflictGroups} = summarizePorts(rows)
+  assert.equal(protocols.all,4)
+  assert.equal(conflictGroups,1)
+  assert.deepEqual(rows.map(row=>conflicts.get(row)),[2,2,2,2])
+  assert.deepEqual(select(rows,{conflictsOnly:true}),[a,a,b,c])
+})
+
+test('压缩、展开、映射 IPv6 和接口后缀的等价写法不制造多绑定',()=>{
+  for (const addresses of [
+    ['::','[::]','0:0:0:0:0:0:0:0'],
+    ['[FE80::a%eth0]','[fe80::A]%eth0','fe80:0:0:0:0:0:0:a%eth0'],
+    ['::ffff:127.0.0.1','[::FFFF:7F00:1]','0:0:0:0:0:ffff:7f00:1'],
+  ]) {
+    const rows = addresses.map(address=>socket('udp',65535,address))
+    assert.equal(summarizePorts(rows).conflictGroups,0)
+    assert.equal(select(rows,{conflictsOnly:true}).length,0)
+    for (const address of addresses) assert.ok(portsCsv(rows).includes(','+address+','))
+  }
+})
+
+test('不同接口约束分别计为绑定，大小写和无后缀保留区别',()=>{
+  for (const host of ['*','127.0.0.1','[fe80::1]']) {
+    const rows = ['%eth0','%eth1','%ETH0',''].map(zone=>socket('udp',1,host+zone))
+    const {conflicts,conflictGroups} = summarizePorts(rows)
+    assert.equal(conflictGroups,1)
+    assert.deepEqual(rows.map(row=>conflicts.get(row)),[4,4,4,4])
+    assert.deepEqual(select(rows,{conflictsOnly:true,query:'%eth1'}),[rows[1]])
+  }
+})
+
+test('无效端口、意外协议和地址未知不参与判重，也不借用正常组的提示',()=>{
+  const ignored = [
+    ...[0,65536,53.1,NaN,'53'].flatMap(port=>[socket('tcp',port,'*'),socket('tcp',port,'::1')]),
+    socket('sctp',53,'*'),socket('sctp',53,'::1'),socket('TCP',53,'::'),
+    socket('tcp',53,'?'),socket('tcp',53,'[::'),socket('tcp',53,''),
+  ]
+  const valid = [socket('tcp',53,'*'),socket('tcp',53,'::1')]
+  assert.equal(summarizePorts([...ignored,valid[0]]).conflictGroups,0)
+  const rows = [...ignored,...valid]
+  const summary = summarizePorts(rows)
+  assert.equal(summary.protocols.all,rows.length)
+  assert.equal(summary.risks.unknown,3)
+  assert.equal(summary.conflictGroups,1)
+  assert.deepEqual(select(rows,{conflictsOnly:true}),valid)
+  assert.deepEqual(select(rows,{conflictsOnly:true,risk:'unknown'}),[])
+})
+
+test('多绑定判定先于七项交集，隐藏同组行后仍可筛选和导出单行',()=>{
+  const filters = Object.freeze({
+    protocol:'tcp',scope:'wildcard',family:'ipv6',band:'system',query:' Worker ',risk:'high',conflictsOnly:true,
+  })
+  const summary = summarizePorts(web)
+  const matches = filterSummaryPorts(web,filters,summary.conflicts)
+  assert.deepEqual(matches,[web[1]])
+  assert.equal(summary.conflicts.get(matches[0]),2)
+  assert.equal(portsCsv(matches),header+'TCP,443,[::],全部地址,,tide-gateway (PID 4102) | tide worker (PID 4103)\r\n')
+  for (const change of [{protocol:'udp'},{scope:'loopback'},{family:'ipv4'},{band:'dynamic'},
+    {query:'shore'},{risk:'medium'},{risk:'low'},{risk:'unknown'}]) {
+    assert.deepEqual(select(web,{...filters,...change}),[])
+  }
+  assert.deepEqual(summarizePorts(web),summary)
+})
+
+test('其他范围含指定和未知地址，风险与绑定条件互不覆盖',()=>{
+  const rows = [...web,socket('tcp',443,'bad')]
+  assert.deepEqual(select(rows,{scope:'other',risk:'medium'}),[rows[0]])
+  assert.deepEqual(select(rows,{scope:'other',risk:'unknown'}),[rows.at(-1)])
+  assert.deepEqual(select(rows,{scope:'unknown',risk:'medium'}),[])
+  assert.deepEqual(select(rows,{scope:'specific',risk:'high'}),[])
+  assert.deepEqual(select(rows,{scope:'loopback',risk:'low'}),[web[2],web[3]])
+})
+
+test('旧五项条件未显式提供新字段时仍查全部风险和所有绑定',()=>{
+  const filters = {protocol:'tcp',scope:'wildcard',family:'all',band:'system',query:''}
+  assert.deepEqual(filterSummaryPorts(web,filters),[web[5],web[4],web[1]])
+  assert.deepEqual(filterSummaryPorts(web,{...filters,conflictsOnly:true}),[web[4],web[1]])
+  assert.deepEqual(filterSummaryPorts(web,{...filters,risk:'low'}),[])
+})
+
+test('刷新替换快照后冲突消失、恢复，清除筛选不丢行',()=>{
+  const filters = Object.freeze({...allPortSummaryFilters,conflictsOnly:true,risk:'high'})
+  for (const rows of [web,web.filter(row=>row!==web[4]),[],web]) {
+    const summary = summarizePorts(rows)
+    const matches = filterSummaryPorts(rows,filters,summary.conflicts)
+    assert.deepEqual(matches,rows===web?[web[4],web[1]]:[])
+    assert.equal(summary.conflictGroups,rows===web?1:0)
+    assert.equal(filterSummaryPorts(rows,allPortSummaryFilters,summary.conflicts).length,rows.length)
+  }
+})
+
+test('2,048 个套接字形成 1,024 组，按风险取交集后逐行核对降序 CSV',()=>{
+  const rows = Object.freeze(Array.from({length:2048},(_,i)=>
+    socket('udp',1024+(i>>1),i%2?'[::1]':'0.0.0.0')))
+  const {conflicts,conflictGroups,risks} = summarizePorts(rows)
+  assert.equal(conflictGroups,1024)
+  assert.equal(conflicts.size,2048)
+  assert.deepEqual(risks,{high:1024,medium:0,low:1024,unknown:0})
+  const matches = filterSummaryPorts(rows,{...allPortSummaryFilters,conflictsOnly:true,risk:'low'},conflicts)
+  assert.equal(matches.length,1024)
+  const sorted = sortPorts(matches,{column:'port',descending:true})
+  assert.equal(portsCsv(sorted),header+Array.from({length:1024},(_,i)=>
+    'UDP,'+(2047-i)+',[::1],仅本机,,\r\n').join(''))
+  assert.equal(matches[0],rows[1])
+})
+
+test('同一个端口的 2,048 个 IPv6 绑定只提示一组，筛选后仍保留完整绑定数',()=>{
+  const rows = Object.freeze(Array.from({length:2048},(_,i)=>
+    socket('tcp',65535,'[2001:db8::'+(i+1).toString(16)+']')))
+  const {conflicts,conflictGroups,bindings} = summarizePorts(rows)
+  assert.equal(conflictGroups,1)
+  assert.equal(bindings.specific.tcp,2048)
+  const matches = filterSummaryPorts(rows,{...allPortSummaryFilters,conflictsOnly:true,query:'::800]'},conflicts)
+  assert.deepEqual(matches,[rows.at(-1)])
+  assert.equal(conflicts.get(matches[0]),2048)
 })

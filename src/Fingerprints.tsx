@@ -4,9 +4,12 @@ import { Modal } from './Dialogs'
 import { fingerprintCsv, fingerprintFileName, fingerprintFilters, fingerprintJson, fingerprintList,
   type FingerprintFilter, type FingerprintFormat } from './fingerprintList'
 import { fingerprintColumns, nextFingerprintSort, sortFingerprints, type FingerprintColumn, type FingerprintSort } from './fingerprintSort'
+import { filterFingerprintSummary, fingerprintSummary } from './fingerprintSummary'
 import { Button, Icon } from './Icon'
 
 const columns = Object.keys(fingerprintColumns) as FingerprintColumn[]
+const states = ['pinned','missing','invalid'] as const
+const allConnections = {viaJump:false,attention:false}
 
 type Step =
   | { kind:'paste' | 'reset'; profile:Profile }
@@ -33,6 +36,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
   const [step,setStep] = useState<Step>()
   const [query,search] = useState('')
   const [filter,select] = useState<FingerprintFilter>('all')
+  const [scope,setScope] = useState(allConnections)
   const [sort,setSort] = useState<FingerprintSort>(null)
   const [draft,setDraft] = useState('')
   const [verified,verify] = useState(false)
@@ -46,16 +50,22 @@ export function Fingerprints({api,index,inUse,update,close}:{
   const rows = useMemo(()=>readError ? [] : Array.from(index.values(),profile=>({
     profile,address:address(profile),fixed:pinned(profile),
   })),[index,readError])
-  const {matches:filtered,counts} = useMemo(()=>fingerprintList(rows,query,filter),[rows,query,filter])
-  const matches = useMemo(()=>sortFingerprints(filtered,sort),[filtered,sort])
+  const {counts,percent,viaJump,attention} = useMemo(()=>fingerprintSummary(rows),[rows])
+  const corrupt = counts.invalid > 0
+  const {matches:filtered} = useMemo(()=>fingerprintList(rows,query,filter),[rows,query,filter])
+  const matches = useMemo(()=>sortFingerprints(filterFingerprintSummary(filtered,scope),sort),[filtered,scope,sort])
 
   useLayoutEffect(()=>{
     if (list.current) list.current.scrollTop = scroll.current
   },[step])
-  useLayoutEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter,sort])
+  useLayoutEffect(()=>{ list.current?.scrollTo(0,0) },[query,filter,scope,sort])
+
+  function clearFilters() {
+    search(''); select('all'); setScope(allConnections)
+  }
 
   function change(next?:Step) {
-    if (busy) return
+    if (busy || (next && corrupt)) return
     if (list.current) scroll.current = list.current.scrollTop
     setStep(next); warn(''); announce(''); verify(false); setDraft('')
   }
@@ -94,7 +104,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
   }
 
   async function confirm() {
-    if (!step || step.kind === 'paste' || busy || (step.kind === 'import' && !verified)) return
+    if (!step || step.kind === 'paste' || busy || corrupt || (step.kind === 'import' && !verified)) return
     const target = fingerprintTarget(step.profile)
     wait(true); warn('')
     try {
@@ -108,7 +118,10 @@ export function Fingerprints({api,index,inUse,update,close}:{
     finally { wait(false) }
   }
 
-  const warning = error && <div className="warning" role="alert">{error}</div>
+  const warning = <>
+    {corrupt && <div className="warning" role="alert">servers.json 中有无效指纹，已暂停所有导入和重置。请备份并修复原文件后刷新。</div>}
+    {error && <div className="warning" role="alert">{error}</div>}
+  </>
   if (step?.kind === 'paste') return <Modal key="paste" title="手动导入主机指纹" className="pin-dialog" close={back}>
     <Identity profile={step.profile}/>
     <p>仅粘贴经独立可信渠道核实的 OpenSSH 指纹。允许末尾一个 =，请勿包含空格、换行或公钥正文。</p>
@@ -119,7 +132,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
     {step.profile.fingerprint && <p>此连接已有固定指纹，只能比较。更换前需先重置。</p>}
     {warning}
     <footer><button onClick={back}>取消</button>
-      <button className="primary" onClick={()=>review(step.profile)}>核对指纹</button></footer>
+      <button className="primary" disabled={corrupt} onClick={()=>review(step.profile)}>核对指纹</button></footer>
   </Modal>
 
   if (step) {
@@ -134,17 +147,16 @@ export function Fingerprints({api,index,inUse,update,close}:{
         我已通过独立可信渠道核实此指纹</label>}
       {warning}
       <footer><button autoFocus disabled={busy} onClick={back}>取消</button>
-        <button className={reset?'remove':'primary'} disabled={busy || (!reset && !verified)}
+        <button className={reset?'remove':'primary'} disabled={busy || corrupt || (!reset && !verified)}
           onClick={()=>void confirm()}>{reset?'确认重置':'确认导入'}</button></footer>
     </Modal>
   }
 
-  const corrupt = counts.invalid > 0
   const matchesReady = !busy && matches.length > 0
 
   function download(format:FingerprintFormat) {
     if (!matchesReady) return
-    warn('')
+    warn(''); announce('')
     try {
       const csv = format === 'csv'
       const file = new Blob([csv ? fingerprintCsv(matches) : fingerprintJson(matches)],{
@@ -165,6 +177,18 @@ export function Fingerprints({api,index,inUse,update,close}:{
   }
 
   return <Modal key="list" title="主机指纹" className="pin-panel" close={()=>{if (!busy) close()}}>
+    {!readError && (!busy || counts.all>0) &&
+      <div className="disk-summary" role="group" aria-label="全部连接的指纹状态汇总"
+        style={{margin:'0 0 8px',fontSize:12,gap:'4px 8px'}}>
+        <strong>全部 {counts.all} 条</strong>
+        {states.map(state=><span key={state}>{fingerprintFilters[state]} {counts[state]}（{percent[state]}%）</span>)}
+        <div style={{flexWrap:'wrap'}}>
+          <button type="button" aria-pressed={scope.viaJump} title="只看配置了跳板的连接"
+            onClick={()=>setScope({...scope,viaJump:!scope.viaJump})}>经跳板 {viaJump}</button>
+          <button type="button" aria-pressed={scope.attention} title="只看自身指纹未固定或格式异常的连接"
+            onClick={()=>setScope({...scope,attention:!scope.attention})}>未固定或异常 {attention}</button>
+        </div>
+      </div>}
     <div className="snippet-tools audit-tools" style={{flexWrap:'wrap',margin:0,gap:8}}>
       <div className="search" style={{flexBasis:240}}><Icon name="search"/>
         <input type="search" aria-label="搜索指纹列表" placeholder="搜索连接、用户名、地址或指纹片段"
@@ -181,7 +205,7 @@ export function Fingerprints({api,index,inUse,update,close}:{
     <div className="process-tools" style={{margin:'8px 0 0'}}>
       <div style={{flexWrap:'wrap'}}>
         <span role="status">显示 {matches.length} / {counts.all} 条</span>
-        {(query || filter !== 'all') && <button onClick={()=>{search('');select('all')}}>清除筛选</button>}
+        {(query || filter !== 'all' || scope.viaJump || scope.attention) && <button onClick={clearFilters}>清除筛选</button>}
       </div>
       <div role="group" aria-label="主机指纹排序" style={{flexWrap:'wrap',fontSize:12}}>
         <button type="button" aria-pressed={!sort} disabled={!matchesReady} title="恢复连接原序"
@@ -206,12 +230,11 @@ export function Fingerprints({api,index,inUse,update,close}:{
     <p role="status">{notice || (api.preview
       ? '演示模式 · 刷新页面后还原，导出会下载模拟数据。'
       : '仅显示本地保存的 SHA-256 指纹。请通过独立可信渠道核实变更。导出文件为明文。')}</p>
-    {corrupt && <div className="warning" role="alert">servers.json 中有无效指纹，请备份并修复原文件后刷新。</div>}
     {readError && <div className="warning" role="alert">{readError}</div>}
     {warning}
     <div className="pin-list" ref={list}>
       {!matches.length && !readError && <div className="hint">
-        {busy?'正在读取指纹…':counts.all?'没有匹配的连接，请调整搜索词或指纹状态。':'尚未添加服务器'}
+        {busy?'正在读取指纹…':counts.all?'没有匹配的连接，请调整或清除筛选。':'尚未添加服务器'}
       </div>}
       {matches.map(({profile:p,fixed})=>{
         const locked = busy || inUse.has(p.id) || corrupt
